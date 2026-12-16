@@ -1,9 +1,12 @@
+import os
 import re
 import tkinter as tk
 from tkinter import messagebox, ttk
 from app.config_manager import ConfigManager
+from app.nomination_generator import NominationGenerator
 from app.text_utils import TextUtils
 from app.ui.clipboard import ClipboardHelper
+from app.ui.theme import AppTheme
 
 
 class DictionariesTab(ttk.Frame):
@@ -12,8 +15,11 @@ class DictionariesTab(ttk.Frame):
     DEFAULT_TEMPLATE = "{fe} {nom} № {zay} {name}"
 
     def __init__(self, parent: ttk.Notebook, config_manager: ConfigManager):
-        super().__init__(parent, padding=10)
+        super().__init__(parent, padding=12)
         self.cfg = config_manager
+
+        self.search_var = tk.StringVar()
+        self.nom_count_var = tk.StringVar()
 
         self.col_fe = tk.StringVar(value=self.cfg.config.get("col_fe", ""))
         self.col_zay = tk.StringVar(value=self.cfg.config.get("col_zay", "B"))
@@ -40,14 +46,24 @@ class DictionariesTab(ttk.Frame):
         self._build_nominations_panel()
         self._build_right_panel()
 
-    # ==========================================
-    # ЛЕВАЯ ПАНЕЛЬ: СПРАВОЧНИК НОМИНАЦИЙ
-    # ==========================================
     def _build_nominations_panel(self) -> None:
-        left_frame = ttk.LabelFrame(self, text=" Справочник сокращений номинаций (регистр не важен) ", padding=10)
-        left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        left_frame = ttk.LabelFrame(self, text=" Справочник сокращений номинаций ", padding=10)
+        left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
 
-        tree_container = ttk.Frame(left_frame)
+        # Панель поиска + счётчик
+        search_bar = ttk.Frame(left_frame, style="Card.TFrame")
+        search_bar.pack(fill="x", pady=(0, 6))
+
+        ttk.Label(search_bar, text="🔍 Поиск:").pack(side="left", padx=(0, 6))
+        search_entry = ttk.Entry(search_bar, textvariable=self.search_var)
+        search_entry.pack(side="left", fill="x", expand=True)
+        ClipboardHelper.bind_entry(search_entry)
+        self.search_var.trace_add("write", lambda *_: self._refresh_nom_tree())
+
+        ttk.Label(search_bar, textvariable=self.nom_count_var, style="Muted.TLabel").pack(side="right", padx=(8, 0))
+
+        # Таблица номинаций
+        tree_container = ttk.Frame(left_frame, style="Card.TFrame")
         tree_container.pack(fill="both", expand=True, pady=(0, 8))
 
         self.nom_tree = ttk.Treeview(tree_container, columns=("phrase", "code"), show="headings", selectmode="browse")
@@ -63,8 +79,10 @@ class DictionariesTab(ttk.Frame):
 
         self.nom_tree.bind("<<TreeviewSelect>>", self._on_nom_select)
         self.nom_tree.bind("<Control-KeyPress>", self._on_tree_keypress)
+        self.nom_tree.bind("<Delete>", lambda _e: self._delete_nom())
 
-        edit_frame = ttk.Frame(left_frame)
+        # Панель добавления/редактирования
+        edit_frame = ttk.Frame(left_frame, style="Card.TFrame")
         edit_frame.pack(fill="x")
         edit_frame.columnconfigure(0, weight=1)
 
@@ -79,20 +97,26 @@ class DictionariesTab(ttk.Frame):
         self.code_entry.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=(2, 8))
         ClipboardHelper.bind_entry(self.code_entry)
 
-        btn_row = ttk.Frame(edit_frame)
+        btn_row = ttk.Frame(edit_frame, style="Card.TFrame")
         btn_row.grid(row=2, column=0, columnspan=2, sticky="ew")
 
-        ttk.Button(btn_row, text="Сохранить запись", command=self._save_nom).pack(side="left", fill="x", expand=True, padx=(0, 4))
-        ttk.Button(btn_row, text="Вставить из буфера (Ctrl+V)", command=self._paste_bulk_noms).pack(side="left", padx=4)
+        ttk.Button(btn_row, text="Сохранить", command=self._save_nom).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ttk.Button(btn_row, text="✨ Из Excel", command=self._auto_generate_from_excel).pack(side="left", padx=4)
+        ttk.Button(btn_row, text="Из буфера", command=self._paste_bulk_noms).pack(side="left", padx=4)
         ttk.Button(btn_row, text="Удалить", command=self._delete_nom).pack(side="right", padx=(4, 0))
 
         self._refresh_nom_tree()
 
     def _refresh_nom_tree(self) -> None:
-        for item in self.nom_tree.get_children():
-            self.nom_tree.delete(item)
+        self.nom_tree.delete(*self.nom_tree.get_children())
+        query = self.search_var.get().strip().lower()
+        shown = 0
         for k, v in sorted(self.cfg.nominations.items()):
-            self.nom_tree.insert("", "end", values=(k, v))
+            if not query or query in k or query in v.lower():
+                self.nom_tree.insert("", "end", values=(k, v))
+                shown += 1
+        total = len(self.cfg.nominations)
+        self.nom_count_var.set(f"{shown}/{total}" if query else f"Всего: {total}")
 
     def _on_nom_select(self, _event) -> None:
         sel = self.nom_tree.selection()
@@ -109,7 +133,7 @@ class DictionariesTab(ttk.Frame):
         if not phrase or not code:
             messagebox.showwarning("Внимание", "Заполните оба поля: название номинации и код!")
             return
-        self.cfg.set_nomination(phrase, code)  # <-- Было save_nominations
+        self.cfg.set_nomination(phrase, code)
         self._refresh_nom_tree()
         self.phrase_entry.delete(0, "end")
         self.code_entry.delete(0, "end")
@@ -122,8 +146,52 @@ class DictionariesTab(ttk.Frame):
         self.cfg.remove_nomination(phrase)
         self._refresh_nom_tree()
 
+    def _auto_generate_from_excel(self) -> None:
+        excel_path = self.cfg.config.get("excel_path", "").strip()
+        if not excel_path or not os.path.isfile(excel_path):
+            messagebox.showwarning(
+                "Таблица не выбрана",
+                "Сначала выберите файл Excel (.xlsx) на вкладке '1. Обработка файлов'!",
+            )
+            return
+
+        try:
+            generator = NominationGenerator(self.cfg.nominations)
+            new_pairs = generator.scan_excel_and_generate(
+                excel_path=excel_path,
+                col_zay=self.col_zay.get().strip() or "B",
+            )
+        except Exception as e:
+            messagebox.showerror("Ошибка анализа Excel", f"Не удалось проанализировать таблицу:\n{e}")
+            return
+
+        if not new_pairs:
+            messagebox.showinfo(
+                "Новых номинаций нет",
+                "Все номинации из таблицы Excel уже присутствуют в справочнике!",
+            )
+            return
+
+        preview_lines = "\n".join(f"• {phrase}  →  {code}" for phrase, code in new_pairs[:15])
+        if len(new_pairs) > 15:
+            preview_lines += f"\n... и ещё {len(new_pairs) - 15}"
+
+        if messagebox.askyesno(
+            "Найдены новые номинации",
+            f"Система подобрала аббревиатуры для {len(new_pairs)} новых номинаций:\n\n"
+            f"{preview_lines}\n\nДобавить их в справочник?",
+        ):
+            for phrase, code in new_pairs:
+                self.cfg.nominations[phrase] = code
+            self.cfg.save_nominations()
+            self._refresh_nom_tree()
+            messagebox.showinfo(
+                "Готово",
+                f"Добавлено номинаций: {len(new_pairs)}. Вы можете отредактировать любой код вручную.",
+            )
+
     def _on_tree_keypress(self, event: tk.Event) -> str | None:
-        if event.keycode == 86:  # Ctrl+V по таблице
+        if event.keycode == 86:
             self._paste_bulk_noms()
             return "break"
         return None
@@ -140,11 +208,15 @@ class DictionariesTab(ttk.Frame):
             if not line:
                 continue
             parts = re.split(r"\t+|\s*[:=]\s*", line, maxsplit=1)
-            if len(parts) == 2 and parts[0].strip() and parts[1].strip():
-                self.cfg.save_nominations(parts[0], parts[1])
-                added += 1
+            if len(parts) == 2:
+                clean_k = parts[0].strip().lower()
+                clean_v = parts[1].strip().upper()
+                if clean_k and clean_v:
+                    self.cfg.nominations[clean_k] = clean_v
+                    added += 1
 
         if added > 0:
+            self.cfg.save_nominations()
             self._refresh_nom_tree()
             messagebox.showinfo("Импорт из буфера", f"Успешно добавлено/обновлено номинаций: {added}")
         else:
@@ -154,44 +226,50 @@ class DictionariesTab(ttk.Frame):
                 "Скопируйте два столбца из Excel или строки вида:\nОдиночное дефиле : ОД",
             )
 
-    # ==========================================
-    # ПРАВАЯ ПАНЕЛЬ: ФОРМАТЫ, СТОЛБЦЫ И ШАБЛОН ИМЕНИ
-    # ==========================================
     def _build_right_panel(self) -> None:
         right_container = ttk.Frame(self)
         right_container.grid(row=0, column=1, sticky="nsew")
         right_container.rowconfigure(0, weight=1)
         right_container.columnconfigure(0, weight=1)
 
-        # 1. Блок расширений
-        ext_frame = ttk.LabelFrame(right_container, text=" Разрешённые форматы ", padding=8)
-        ext_frame.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
+        # 1. Разрешённые форматы
+        ext_frame = ttk.LabelFrame(right_container, text=" Разрешённые форматы ", padding=10)
+        ext_frame.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
 
-        list_box_frame = ttk.Frame(ext_frame)
+        list_box_frame = ttk.Frame(ext_frame, style="Card.TFrame")
         list_box_frame.pack(fill="both", expand=True, pady=(0, 6))
 
-        self.ext_listbox = tk.Listbox(list_box_frame, font=("Consolas", 10), selectmode="browse", height=5)
+        self.ext_listbox = tk.Listbox(
+            list_box_frame,
+            font=(AppTheme.FONT_MONO, 10),
+            selectmode="browse",
+            height=4,
+            relief="solid",
+            borderwidth=1,
+            highlightthickness=0,
+        )
         ext_scroll = ttk.Scrollbar(list_box_frame, orient="vertical", command=self.ext_listbox.yview)
         self.ext_listbox.configure(yscrollcommand=ext_scroll.set)
         ext_scroll.pack(side="right", fill="y")
         self.ext_listbox.pack(side="left", fill="both", expand=True)
         self.ext_listbox.bind("<Control-KeyPress>", self._on_listbox_keypress)
+        self.ext_listbox.bind("<Delete>", lambda _e: self._del_ext())
 
-        ttk.Label(ext_frame, text="Добавить форматы (можно списком через Ctrl+V):").pack(anchor="w")
+        ttk.Label(ext_frame, text="Добавить форматы (через пробел или Ctrl+V):", style="Muted.TLabel").pack(anchor="w")
         self.new_ext_entry = ttk.Entry(ext_frame)
         self.new_ext_entry.pack(fill="x", pady=(2, 6))
         ClipboardHelper.bind_entry(self.new_ext_entry)
 
-        ext_btns = ttk.Frame(ext_frame)
+        ext_btns = ttk.Frame(ext_frame, style="Card.TFrame")
         ext_btns.pack(fill="x")
         ttk.Button(ext_btns, text="Добавить", command=self._add_ext).pack(side="left", fill="x", expand=True, padx=(0, 4))
         ttk.Button(ext_btns, text="Удалить", command=self._del_ext).pack(side="right", fill="x", expand=True, padx=(4, 0))
 
         self._refresh_ext_list()
 
-        # 2. Блок столбцов Excel
-        col_frame = ttk.LabelFrame(right_container, text=" Столбцы таблицы Excel ", padding=8)
-        col_frame.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        # 2. Столбцы Excel
+        col_frame = ttk.LabelFrame(right_container, text=" Столбцы таблицы Excel ", padding=10)
+        col_frame.grid(row=1, column=0, sticky="ew", pady=(0, 10))
 
         ttk.Label(col_frame, text="5-значный номер (необяз.):").grid(row=0, column=0, sticky="w", pady=2)
         e_fe = ttk.Entry(col_frame, textvariable=self.col_fe, width=6, justify="center")
@@ -210,20 +288,14 @@ class DictionariesTab(ttk.Frame):
 
         self.col_fe.trace_add("write", lambda *_: self._update_template_preview())
 
-        # 3. Конструктор шаблона имени файла
-        tpl_frame = ttk.LabelFrame(right_container, text=" Конструктор имени файла ", padding=8)
+        # 3. Конструктор шаблона имени
+        tpl_frame = ttk.LabelFrame(right_container, text=" Конструктор имени файла ", padding=10)
         tpl_frame.grid(row=2, column=0, sticky="ew")
 
-        ttk.Label(tpl_frame, text="Шаблон (нажмите на тег для вставки):").pack(anchor="w")
-
-        tags_bar = ttk.Frame(tpl_frame)
+        ttk.Label(tpl_frame, text="Нажмите на тег для вставки в шаблон:", style="Muted.TLabel").pack(anchor="w")
+        tags_bar = ttk.Frame(tpl_frame, style="Card.TFrame")
         tags_bar.pack(fill="x", pady=(3, 5))
-        for tag_text, hint in [
-            ("{fe}", "5-зн. код"),
-            ("{nom}", "Номинация"),
-            ("{zay}", "№ заявки"),
-            ("{name}", "Название"),
-        ]:
+        for tag_text in ["{fe}", "{nom}", "{zay}", "{name}"]:
             ttk.Button(
                 tags_bar,
                 text=f"+ {tag_text}",
@@ -231,28 +303,27 @@ class DictionariesTab(ttk.Frame):
                 command=lambda t=tag_text: self._insert_template_tag(t),
             ).pack(side="left", padx=(0, 3))
 
-        self.tpl_entry = ttk.Entry(tpl_frame, textvariable=self.template_var, font=("Consolas", 9))
+        self.tpl_entry = ttk.Entry(tpl_frame, textvariable=self.template_var, font=(AppTheme.FONT_MONO, 9))
         self.tpl_entry.pack(fill="x", pady=(0, 6))
         ClipboardHelper.bind_entry(self.tpl_entry)
-
         self.template_var.trace_add("write", lambda *_: self._update_template_preview())
 
-        ttk.Label(tpl_frame, text="Так будет выглядеть имя файла:", foreground="#555555").pack(anchor="w")
+        ttk.Label(tpl_frame, text="Пример итогового файла:", style="Muted.TLabel").pack(anchor="w")
         preview_lbl = ttk.Label(
             tpl_frame,
             textvariable=self.preview_var,
-            font=("Consolas", 9, "bold"),
-            foreground="#0f766e",
+            font=(AppTheme.FONT_MONO, 9, "bold"),
+            foreground=AppTheme.SUCCESS,
             wraplength=310,
         )
         preview_lbl.pack(anchor="w", pady=(2, 8))
 
-        tpl_btns = ttk.Frame(tpl_frame)
+        tpl_btns = ttk.Frame(tpl_frame, style="Card.TFrame")
         tpl_btns.pack(fill="x")
-        ttk.Button(tpl_btns, text="Сохранить настройки", command=self._save_all_settings).pack(
+        ttk.Button(tpl_btns, text="Сохранить настройки", style="Primary.TButton", command=self._save_all_settings).pack(
             side="left", fill="x", expand=True, padx=(0, 4)
         )
-        ttk.Button(tpl_btns, text="Сброс", width=8, command=self._reset_template).pack(side="right")
+        ttk.Button(tpl_btns, text="Сброс", width=8, command=self._reset_template).pack(side="right", fill="y")
 
     def _insert_template_tag(self, tag: str) -> None:
         self.tpl_entry.insert(tk.INSERT, tag)

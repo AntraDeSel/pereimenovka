@@ -4,6 +4,7 @@ from tkinterdnd2 import TkinterDnD
 from app.config_manager import ConfigManager
 from app.ui.tab_dictionaries import DictionariesTab
 from app.ui.tab_process import ProcessTab
+from app.ui.theme import AppTheme
 
 
 class MainWindow(TkinterDnD.Tk):
@@ -14,21 +15,16 @@ class MainWindow(TkinterDnD.Tk):
         self.cfg = config_manager
 
         self.title("Менеджер переименования заявок и превью")
-        self.geometry("900x710")
-        self.minsize(780, 600)
+        self.geometry("940x740")
+        self.minsize(820, 630)
 
-        self._setup_styles()
+        AppTheme.apply(self)
         self._build_tabs()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
-    def _setup_styles(self) -> None:
-        style = ttk.Style()
-        style.configure("TNotebook.Tab", padding=[12, 6], font=("Segoe UI", 10))
-        style.configure("Run.TButton", font=("Segoe UI", 10, "bold"), padding=8)
-
     def _build_tabs(self) -> None:
         notebook = ttk.Notebook(self)
-        notebook.pack(fill="both", expand=True, padx=10, pady=10)
+        notebook.pack(fill="both", expand=True, padx=12, pady=12)
 
         self.tab_process = ProcessTab(notebook, self.cfg)
         self.tab_dicts = DictionariesTab(notebook, self.cfg)
@@ -41,4 +37,3 @@ class MainWindow(TkinterDnD.Tk):
         self.tab_dicts.sync_to_config()
         self.cfg.save_config()
         self.destroy()
-

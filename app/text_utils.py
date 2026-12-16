@@ -8,15 +8,19 @@ class TextUtils:
     @staticmethod
     def normalize_text(text: Any) -> str:
         cleaned = str(text).lower().replace("ё", "е")
-        cleaned = re.sub(r"^\d+\s*блок\s*:\s*", "", cleaned)
+        # 1. Убираем время вида 12:30 или 12:30:00 (если попало в текст)
+        cleaned = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", " ", cleaned)
+        # 2. Убираем "1 блок", "1 блок:", "1 блок -", "блок 1", "блок №1" в начале строки
+        cleaned = re.sub(r"^(?:\d+\s*блок|блок\s*(?:№\s*)?\d+)\s*[:\-—.]?\s*", "", cleaned)
         cleaned = re.sub(r"\s+", " ", cleaned)
         cleaned = re.sub(r"\s*-\s*", "-", cleaned)
         return cleaned.strip()
 
+
     @staticmethod
     def sanitize_filename(name: Any) -> str:
         cleaned = str(name).replace("\n", " ").replace("\r", " ")
-        return re.sub(r'[\\/*?:"<>|]', "", cleaned).strip()
+        return re.sub(r'[\\/*?:"<>|]', "", cleaned).strip().rstrip(". ")
 
     @staticmethod
     def extract_five_digit_code(cell_value: Any) -> Optional[str]:
@@ -35,7 +39,10 @@ class TextUtils:
         name = filename_without_ext.strip()
         if name.isdigit():
             return int(name)
-        match = re.search(r"(?:^|\s)[А-ЯЁA-Z]{1,3}\s*(?:№\s*)?(\d+)", name, re.IGNORECASE)
+        match_sign = re.search(r"№\s*(\d+)", name)
+        if match_sign:
+            return int(match_sign.group(1))
+        match = re.search(r"(?:^|\s)[А-ЯЁA-Z]{1,6}\s*(?:№\s*)?(\d+)", name, re.IGNORECASE)
         return int(match.group(1)) if match else None
 
     @staticmethod
@@ -55,10 +62,7 @@ class TextUtils:
         zay: str = "",
         name: str = "",
     ) -> str:
-        """Подставляет переменные в шаблон имени и убирает лишние пробелы, если переменная пуста."""
         raw_template = template.strip() or "{fe} {nom} № {zay} {name}"
-
-        # Поддерживаем подстановку регистронезависимых тегов: {fe}, {FE}, {nom}, {zay}, {name}
         replacements = {
             "fe": fe.strip(),
             "nom": nom.strip(),
@@ -71,6 +75,6 @@ class TextUtils:
             return replacements.get(key, match.group(0))
 
         result = re.sub(r"\{(fe|nom|zay|name)\}", _replace, raw_template, flags=re.IGNORECASE)
-        # Схлопываем двойные пробелы (например, если {fe} пустой в начале строки)
         result = re.sub(r"\s{2,}", " ", result).strip()
         return TextUtils.sanitize_filename(result)
+

@@ -25,7 +25,12 @@ class ConfigManager:
         self.nominations_path = os.path.join(base_dir, "nominations.json")
         self.formats_path = os.path.join(base_dir, "allowed_formats.json")
 
-        self.config: Dict[str, Any] = self._load_json(self.config_path, self.DEFAULT_CONFIG.copy())
+        loaded_cfg = self._load_json(self.config_path, {})
+        self.config: Dict[str, Any] = {
+            **self.DEFAULT_CONFIG,
+            **(loaded_cfg if isinstance(loaded_cfg, dict) else {}),
+        }
+
         raw_noms: Dict[str, str] = self._load_json(self.nominations_path, {})
         raw_formats: List[str] = self._load_json(self.formats_path, self.DEFAULT_FORMATS.copy())
 

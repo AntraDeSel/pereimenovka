@@ -5,18 +5,33 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 from app.text_utils import TextUtils
 
 LogCallback = Callable[[str, str], None]
+ProgressCallback = Callable[[int, int], None]
 RenameMap = Dict[int, Tuple[Optional[str], Optional[str]]]
+HistoryRecord = Dict[str, str]
 
 
 class BaseFileProcessor(ABC):
     """Абстрактный базовый класс для обработчиков папок."""
 
-    def __init__(self, target_dir: str, rename_map: RenameMap, dry_run: bool, logger: Optional[LogCallback] = None):
+    def __init__(
+        self,
+        target_dir: str,
+        rename_map: RenameMap,
+        dry_run: bool,
+        logger: Optional[LogCallback] = None,
+        progress_cb: Optional[ProgressCallback] = None,
+    ):
         self.target_dir = target_dir
         self.rename_map = rename_map
         self.dry_run = dry_run
         self.logger = logger or (lambda msg, tag="info": None)
+        self.progress_cb = progress_cb or (lambda cur, total: None)
         self.stats = {"ok": 0, "skipped_or_err": 0}
+        self.history: List[HistoryRecord] = []
+
+    @staticmethod
+    def _is_same_path(path_a: str, path_b: str) -> bool:
+        return os.path.normcase(os.path.abspath(path_a)) == os.path.normcase(os.path.abspath(path_b))
 
     @abstractmethod
     def process(self) -> Dict[str, int]:
@@ -34,13 +49,13 @@ class MainFilesProcessor(BaseFileProcessor):
         dry_run: bool,
         error_dir: Optional[str] = None,
         logger: Optional[LogCallback] = None,
+        progress_cb: Optional[ProgressCallback] = None,
     ):
-        super().__init__(target_dir, rename_map, dry_run, logger)
+        super().__init__(target_dir, rename_map, dry_run, logger, progress_cb)
         self.allowed_exts: Set[str] = {
             ext.strip().lower() if ext.strip().startswith(".") else f".{ext.strip().lower()}"
             for ext in allowed_formats
         }
-        # Если папка ошибок не задана вручную, создаём 'error_files' рядом с папкой files
         clean_err = error_dir.strip() if error_dir else ""
         self.error_dir = clean_err if clean_err else os.path.join(os.path.dirname(target_dir), "error_files")
 
@@ -60,6 +75,7 @@ class MainFilesProcessor(BaseFileProcessor):
                 counter += 1
         try:
             shutil.move(file_path, dest_path)
+            self.history.append({"old": file_path, "new": dest_path, "type": "quarantine"})
         except Exception as e:
             self.logger(f"  [Ошибка перемещения] {filename}: {e}", "error")
 
@@ -68,13 +84,20 @@ class MainFilesProcessor(BaseFileProcessor):
         self.logger(f"  Папка для проблемных файлов: {self.error_dir}", "info")
 
         all_files = []
+        abs_error_dir = os.path.abspath(self.error_dir)
         for root, _, files in os.walk(self.target_dir):
-            if os.path.abspath(root).startswith(os.path.abspath(self.error_dir)):
-                continue
+            abs_root = os.path.abspath(root)
+            try:
+                if os.path.commonpath([abs_root, abs_error_dir]) == abs_error_dir:
+                    continue
+            except ValueError:
+                pass
             for filename in files:
                 all_files.append((root, filename))
 
-        for root, filename in all_files:
+        total = len(all_files)
+        for idx, (root, filename) in enumerate(all_files, start=1):
+            self.progress_cb(idx, total)
             old_path = os.path.join(root, filename)
             name_part, ext = os.path.splitext(filename)
             rel_dir = os.path.relpath(root, self.target_dir)
@@ -101,7 +124,7 @@ class MainFilesProcessor(BaseFileProcessor):
             new_filename = f"{new_base_name}{ext}"
             new_path = os.path.join(root, new_filename)
 
-            if old_path == new_path:
+            if self._is_same_path(old_path, new_path):
                 continue
 
             if os.path.exists(new_path):
@@ -115,6 +138,7 @@ class MainFilesProcessor(BaseFileProcessor):
             if not self.dry_run:
                 try:
                     os.rename(old_path, new_path)
+                    self.history.append({"old": old_path, "new": new_path, "type": "rename"})
                 except Exception as e:
                     self.stats["ok"] -= 1
                     self._move_to_error(old_path, filename, f"Ошибка ОС: {e}", folder_label)
@@ -129,44 +153,52 @@ class PreviewProcessor(BaseFileProcessor):
         self.logger("\n--- Этап 3: Обработка превью ---", "header")
         valid_map = {z_id: name for z_id, (name, err) in self.rename_map.items() if name and not err}
 
+        all_files = []
         for root, _, files in os.walk(self.target_dir):
             for filename in files:
-                old_path = os.path.join(root, filename)
-                name_part, ext = os.path.splitext(filename)
-                rel_dir = os.path.relpath(root, self.target_dir)
-                folder_label = "" if rel_dir == "." else f"[{rel_dir}] "
+                all_files.append((root, filename))
 
-                zay_id = TextUtils.extract_preview_id(name_part)
-                if zay_id is None:
-                    self.logger(f"  [Пропуск] {folder_label}Нет номера заявки: {filename}", "warn")
+        total = len(all_files)
+        for idx, (root, filename) in enumerate(all_files, start=1):
+            self.progress_cb(idx, total)
+            old_path = os.path.join(root, filename)
+            name_part, ext = os.path.splitext(filename)
+            rel_dir = os.path.relpath(root, self.target_dir)
+            folder_label = "" if rel_dir == "." else f"[{rel_dir}] "
+
+            zay_id = TextUtils.extract_preview_id(name_part)
+            if zay_id is None:
+                self.logger(f"  [Пропуск] {folder_label}Нет номера заявки: {filename}", "warn")
+                self.stats["skipped_or_err"] += 1
+                continue
+
+            if zay_id in valid_map:
+                new_filename = f"{valid_map[zay_id]}{ext}"
+                new_path = os.path.join(root, new_filename)
+
+                if self._is_same_path(old_path, new_path):
+                    continue
+
+                if os.path.exists(new_path):
+                    self.logger(f"  [Конфликт] {folder_label}Файл '{new_filename}' уже существует!", "warn")
                     self.stats["skipped_or_err"] += 1
                     continue
 
-                if zay_id in valid_map:
-                    new_filename = f"{valid_map[zay_id]}{ext}"
-                    new_path = os.path.join(root, new_filename)
+                prefix = "[ТЕСТ] " if self.dry_run else "[OK]   "
+                self.logger(f"  {prefix}{folder_label}{filename}  --->  {new_filename}", "ok")
+                self.stats["ok"] += 1
 
-                    if old_path == new_path:
-                        continue
-
-                    if os.path.exists(new_path):
-                        self.logger(f"  [Конфликт] {folder_label}Файл '{new_filename}' уже существует!", "warn")
+                if not self.dry_run:
+                    try:
+                        os.rename(old_path, new_path)
+                        self.history.append({"old": old_path, "new": new_path, "type": "preview"})
+                    except Exception as e:
+                        self.logger(f"  [Ошибка] {filename}: {e}", "error")
+                        self.stats["ok"] -= 1
                         self.stats["skipped_or_err"] += 1
-                        continue
-
-                    prefix = "[ТЕСТ] " if self.dry_run else "[OK]   "
-                    self.logger(f"  {prefix}{folder_label}{filename}  --->  {new_filename}", "ok")
-                    self.stats["ok"] += 1
-
-                    if not self.dry_run:
-                        try:
-                            os.rename(old_path, new_path)
-                        except Exception as e:
-                            self.logger(f"  [Ошибка] {filename}: {e}", "error")
-                            self.stats["ok"] -= 1
-                            self.stats["skipped_or_err"] += 1
-                else:
-                    self.logger(f"  [Не найдено] {folder_label}Заявка № {zay_id} отсутствует в Excel ({filename})", "warn")
-                    self.stats["skipped_or_err"] += 1
+            else:
+                self.logger(f"  [Не найдено] {folder_label}Заявка № {zay_id} отсутствует в Excel ({filename})", "warn")
+                self.stats["skipped_or_err"] += 1
 
         return self.stats
+

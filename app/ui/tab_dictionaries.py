@@ -2,6 +2,10 @@ import os
 import re
 import tkinter as tk
 from tkinter import messagebox, ttk
+import openpyxl
+from openpyxl.utils import column_index_from_string
+
+from app.combined_cell_parser import CombinedCellExtractor
 from app.config_manager import ConfigManager
 from app.nomination_generator import NominationGenerator
 from app.text_utils import TextUtils
@@ -29,14 +33,24 @@ class DictionariesTab(ttk.Frame):
         )
         self.preview_var = tk.StringVar()
 
+        # Переменные для обучения на одной строке при совпадении столбцов
+        self.sample_raw_var = tk.StringVar(value=self.cfg.config.get("sample_combined_raw", ""))
+        self.sample_zay_var = tk.StringVar(value=self.cfg.config.get("sample_combined_zay", ""))
+        self.sample_name_var = tk.StringVar(value=self.cfg.config.get("sample_combined_name", ""))
+        self.sample_test_var = tk.StringVar()
+
         self._build_ui()
         self._update_template_preview()
+        self._on_columns_changed()
 
     def sync_to_config(self) -> None:
         self.cfg.config["col_fe"] = self.col_fe.get().strip().upper()
         self.cfg.config["col_zay"] = self.col_zay.get().strip().upper() or "B"
         self.cfg.config["col_name"] = self.col_name.get().strip().upper() or "C"
         self.cfg.config["filename_template"] = self.template_var.get().strip() or self.DEFAULT_TEMPLATE
+        self.cfg.config["sample_combined_raw"] = self.sample_raw_var.get().strip()
+        self.cfg.config["sample_combined_zay"] = self.sample_zay_var.get().strip()
+        self.cfg.config["sample_combined_name"] = self.sample_name_var.get().strip()
 
     def _build_ui(self) -> None:
         self.columnconfigure(0, weight=3)
@@ -50,7 +64,6 @@ class DictionariesTab(ttk.Frame):
         left_frame = ttk.LabelFrame(self, text=" Справочник сокращений номинаций ", padding=10)
         left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
 
-        # Панель поиска + счётчик
         search_bar = ttk.Frame(left_frame, style="Card.TFrame")
         search_bar.pack(fill="x", pady=(0, 6))
 
@@ -62,7 +75,6 @@ class DictionariesTab(ttk.Frame):
 
         ttk.Label(search_bar, textvariable=self.nom_count_var, style="Muted.TLabel").pack(side="right", padx=(8, 0))
 
-        # Таблица номинаций
         tree_container = ttk.Frame(left_frame, style="Card.TFrame")
         tree_container.pack(fill="both", expand=True, pady=(0, 8))
 
@@ -81,7 +93,6 @@ class DictionariesTab(ttk.Frame):
         self.nom_tree.bind("<Control-KeyPress>", self._on_tree_keypress)
         self.nom_tree.bind("<Delete>", lambda _e: self._delete_nom())
 
-        # Панель добавления/редактирования
         edit_frame = ttk.Frame(left_frame, style="Card.TFrame")
         edit_frame.pack(fill="x")
         edit_frame.columnconfigure(0, weight=1)
@@ -233,17 +244,17 @@ class DictionariesTab(ttk.Frame):
         right_container.columnconfigure(0, weight=1)
 
         # 1. Разрешённые форматы
-        ext_frame = ttk.LabelFrame(right_container, text=" Разрешённые форматы ", padding=10)
-        ext_frame.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
+        ext_frame = ttk.LabelFrame(right_container, text=" Разрешённые форматы ", padding=8)
+        ext_frame.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
 
         list_box_frame = ttk.Frame(ext_frame, style="Card.TFrame")
-        list_box_frame.pack(fill="both", expand=True, pady=(0, 6))
+        list_box_frame.pack(fill="both", expand=True, pady=(0, 4))
 
         self.ext_listbox = tk.Listbox(
             list_box_frame,
             font=(AppTheme.FONT_MONO, 10),
             selectmode="browse",
-            height=4,
+            height=3,
             relief="solid",
             borderwidth=1,
             highlightthickness=0,
@@ -257,7 +268,7 @@ class DictionariesTab(ttk.Frame):
 
         ttk.Label(ext_frame, text="Добавить форматы (через пробел или Ctrl+V):", style="Muted.TLabel").pack(anchor="w")
         self.new_ext_entry = ttk.Entry(ext_frame)
-        self.new_ext_entry.pack(fill="x", pady=(2, 6))
+        self.new_ext_entry.pack(fill="x", pady=(2, 4))
         ClipboardHelper.bind_entry(self.new_ext_entry)
 
         ext_btns = ttk.Frame(ext_frame, style="Card.TFrame")
@@ -268,8 +279,8 @@ class DictionariesTab(ttk.Frame):
         self._refresh_ext_list()
 
         # 2. Столбцы Excel
-        col_frame = ttk.LabelFrame(right_container, text=" Столбцы таблицы Excel ", padding=10)
-        col_frame.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        col_frame = ttk.LabelFrame(right_container, text=" Столбцы таблицы Excel ", padding=8)
+        col_frame.grid(row=1, column=0, sticky="ew", pady=(0, 8))
 
         ttk.Label(col_frame, text="5-значный номер (необяз.):").grid(row=0, column=0, sticky="w", pady=2)
         e_fe = ttk.Entry(col_frame, textvariable=self.col_fe, width=6, justify="center")
@@ -287,10 +298,50 @@ class DictionariesTab(ttk.Frame):
         ClipboardHelper.bind_entry(e_name)
 
         self.col_fe.trace_add("write", lambda *_: self._update_template_preview())
+        self.col_zay.trace_add("write", lambda *_: self._on_columns_changed())
+        self.col_name.trace_add("write", lambda *_: self._on_columns_changed())
+
+        # 2.1. Блок обучения при совпадении столбцов (показывается динамически)
+        self.combined_frame = ttk.LabelFrame(
+            right_container,
+            text=" Разбор объединённой ячейки (по примеру) ",
+            padding=8,
+        )
+        self.combined_frame.columnconfigure(1, weight=1)
+
+        raw_hdr = ttk.Frame(self.combined_frame, style="Card.TFrame")
+        raw_hdr.grid(row=0, column=0, columnspan=2, sticky="ew")
+        ttk.Label(raw_hdr, text="1. Строка из таблицы:", style="Muted.TLabel").pack(side="left")
+        ttk.Button(raw_hdr, text="Взять из Excel", width=14, command=self._load_sample_from_excel).pack(side="right")
+
+        e_raw = ttk.Entry(self.combined_frame, textvariable=self.sample_raw_var)
+        e_raw.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 5))
+        ClipboardHelper.bind_entry(e_raw)
+
+        ttk.Label(self.combined_frame, text="2. Что здесь номер:").grid(row=2, column=0, sticky="w", pady=2, padx=(0, 6))
+        e_szay = ttk.Entry(self.combined_frame, textvariable=self.sample_zay_var)
+        e_szay.grid(row=2, column=1, sticky="ew", pady=2)
+        ClipboardHelper.bind_entry(e_szay)
+
+        ttk.Label(self.combined_frame, text="3. Что здесь название:").grid(row=3, column=0, sticky="w", pady=2, padx=(0, 6))
+        e_sname = ttk.Entry(self.combined_frame, textvariable=self.sample_name_var)
+        e_sname.grid(row=3, column=1, sticky="ew", pady=2)
+        ClipboardHelper.bind_entry(e_sname)
+
+        ttk.Label(
+            self.combined_frame,
+            textvariable=self.sample_test_var,
+            font=(AppTheme.FONT_MONO, 8, "bold"),
+            foreground=AppTheme.ACCENT,
+            wraplength=310,
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        for var in (self.sample_raw_var, self.sample_zay_var, self.sample_name_var):
+            var.trace_add("write", lambda *_: self._update_combined_preview())
 
         # 3. Конструктор шаблона имени
-        tpl_frame = ttk.LabelFrame(right_container, text=" Конструктор имени файла ", padding=10)
-        tpl_frame.grid(row=2, column=0, sticky="ew")
+        tpl_frame = ttk.LabelFrame(right_container, text=" Конструктор имени файла ", padding=8)
+        tpl_frame.grid(row=3, column=0, sticky="ew")
 
         ttk.Label(tpl_frame, text="Нажмите на тег для вставки в шаблон:", style="Muted.TLabel").pack(anchor="w")
         tags_bar = ttk.Frame(tpl_frame, style="Card.TFrame")
@@ -316,7 +367,7 @@ class DictionariesTab(ttk.Frame):
             foreground=AppTheme.SUCCESS,
             wraplength=310,
         )
-        preview_lbl.pack(anchor="w", pady=(2, 8))
+        preview_lbl.pack(anchor="w", pady=(2, 6))
 
         tpl_btns = ttk.Frame(tpl_frame, style="Card.TFrame")
         tpl_btns.pack(fill="x")
@@ -324,6 +375,63 @@ class DictionariesTab(ttk.Frame):
             side="left", fill="x", expand=True, padx=(0, 4)
         )
         ttk.Button(tpl_btns, text="Сброс", width=8, command=self._reset_template).pack(side="right", fill="y")
+
+    def _on_columns_changed(self) -> None:
+        c_zay = self.col_zay.get().strip().upper()
+        c_name = self.col_name.get().strip().upper()
+        if c_zay and c_zay == c_name:
+            self.combined_frame.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+            self._update_combined_preview()
+        else:
+            self.combined_frame.grid_remove()
+
+    def _load_sample_from_excel(self) -> None:
+        excel_path = self.cfg.config.get("excel_path", "").strip()
+        if not excel_path or not os.path.isfile(excel_path):
+            messagebox.showwarning("Файл не выбран", "Сначала выберите таблицу Excel на вкладке '1. Обработка файлов'!")
+            return
+
+        col_letter = self.col_zay.get().strip().upper() or "B"
+        try:
+            col_idx = column_index_from_string(col_letter) - 1
+            wb = openpyxl.load_workbook(excel_path, data_only=True, read_only=True)
+            try:
+                sheet = wb.active
+                for row in sheet.iter_rows(values_only=True):
+                    if col_idx < len(row) and row[col_idx] is not None:
+                        val = re.sub(r"\s+", " ", str(row[col_idx])).strip()
+                        # Ищем строку, где есть и цифры, и буквы (похожую на заявку + название)
+                        if re.search(r"\d+", val) and re.search(r"[а-яёa-z]{3,}", val, re.I):
+                            if not re.search(r"\bблок\b", val, re.I):
+                                self.sample_raw_var.set(val)
+                                m_num = re.search(r"\d+", val)
+                                if m_num and not self.sample_zay_var.get().strip():
+                                    self.sample_zay_var.set(m_num.group(0))
+                                return
+                messagebox.showinfo(
+                    "Не найдено",
+                    f"В столбце {col_letter} не найдено строк, содержащих одновременно номер и текст.",
+                )
+            finally:
+                wb.close()
+        except Exception as e:
+            messagebox.showerror("Ошибка чтения Excel", str(e))
+
+    def _update_combined_preview(self) -> None:
+        raw = self.sample_raw_var.get().strip()
+        szay = self.sample_zay_var.get().strip()
+        sname = self.sample_name_var.get().strip()
+        if not raw or not szay:
+            self.sample_test_var.set("Укажите строку-пример и выделите в ней номер и название.")
+            return
+        extractor = CombinedCellExtractor(sample_raw=raw, sample_zay=szay, sample_name=sname)
+        parsed_num, parsed_name = extractor.extract(raw)
+        if parsed_num is not None:
+            self.sample_test_var.set(f"Проверка: № = {str(parsed_num).zfill(3)} | Название = '{parsed_name}'")
+        else:
+            self.sample_test_var.set(
+                "Не удалось сопоставить пример. Проверьте, что номер и название взяты точно из строки."
+            )
 
     def _insert_template_tag(self, tag: str) -> None:
         self.tpl_entry.insert(tk.INSERT, tag)

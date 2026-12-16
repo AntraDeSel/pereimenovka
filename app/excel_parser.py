@@ -5,6 +5,7 @@ import openpyxl
 from openpyxl.utils import column_index_from_string
 from app.nomination_generator import NominationGenerator
 from app.text_utils import TextUtils
+from app.combined_cell_parser import CombinedCellExtractor
 
 LogCallback = Callable[[str, str], None]
 RenameMap = Dict[int, Tuple[Optional[str], Optional[str]]]
@@ -25,6 +26,9 @@ class ExcelParser:
         filename_template: str = "{fe} {nom} № {zay} {name}",
         auto_generate_noms: bool = False,
         on_new_nomination: Optional[Callable[[str, str], None]] = None,
+        sample_raw: str = "",
+        sample_zay: str = "",
+        sample_name: str = "",
         logger: Optional[LogCallback] = None,
     ):
         self.col_fe = self._clean_col_letter(col_fe, "5-значный номер", required=False)
@@ -35,10 +39,17 @@ class ExcelParser:
         self.on_new_nomination = on_new_nomination
         self.logger = logger or (lambda msg, tag="info": None)
 
+        self.is_combined_col = self.col_zay == self.col_name
+        self._combined_extractor = (
+            CombinedCellExtractor(sample_raw=sample_raw, sample_zay=sample_zay, sample_name=sample_name)
+            if self.is_combined_col
+            else None
+        )
+
         self.sorted_nominations = self._prepare_nominations(nominations_dict)
         self._compiled_nom_pattern = self._build_nomination_regex(self.sorted_nominations)
         self._generator = NominationGenerator(self.sorted_nominations)
-
+        
     @staticmethod
     def _clean_col_letter(raw_col: Any, field_title: str = "", required: bool = False) -> str:
         text = str(raw_col or "").strip()
@@ -126,14 +137,20 @@ class ExcelParser:
             missing_nom_title: Optional[str] = None
             rename_map: RenameMap = {}
 
+            if self.is_combined_col:
+                self.logger(f"  [Режим одного столбца '{self.col_zay}']: включено разделение номера и названия", "info")
+
             for row_num, row in enumerate(sheet.iter_rows(values_only=True), start=1):
                 row_len = len(row)
                 val_fe = row[idx_fe] if (idx_fe is not None and idx_fe < row_len) else None
                 val_b = row[idx_zay] if idx_zay < row_len else None
                 val_c = row[idx_name] if idx_name < row_len else None
 
-                str_c = str(val_c).strip() if val_c is not None else ""
-                zay_num = self._extract_row_zayavka_num(val_b)
+                if self.is_combined_col and self._combined_extractor:
+                    zay_num, str_c = self._combined_extractor.extract(str(val_b or ""))
+                else:
+                    str_c = str(val_c).strip() if val_c is not None else ""
+                    zay_num = self._extract_row_zayavka_num(val_b)
 
                 if zay_num is not None:
                     if zay_num in rename_map:

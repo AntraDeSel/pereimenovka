@@ -5,7 +5,13 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import List, Tuple
-from tkinterdnd2 import DND_FILES
+
+try:
+    from tkinterdnd2 import DND_FILES
+    HAS_DND = True
+except ImportError:
+    DND_FILES = None
+    HAS_DND = False
 
 from app.config_manager import ConfigManager
 from app.excel_parser import ExcelParser
@@ -151,8 +157,9 @@ class ProcessTab(ttk.Frame):
         entry.grid(row=row, column=1, sticky="ew", pady=4, padx=(0, 6))
         ClipboardHelper.bind_entry(entry)
 
-        entry.drop_target_register(DND_FILES)
-        entry.dnd_bind("<<Drop>>", lambda e, v=var, f=is_file, ent=entry: self._on_drop(e, v, f, ent))
+        if HAS_DND:
+            entry.drop_target_register(DND_FILES)
+            entry.dnd_bind("<<Drop>>", lambda e, v=var, f=is_file, ent=entry: self._on_drop(e, v, f, ent))
 
         btn_box = ttk.Frame(parent, style="Card.TFrame")
         btn_box.grid(row=row, column=2, pady=4, sticky="ew")
@@ -202,8 +209,14 @@ class ProcessTab(ttk.Frame):
         col_fe = self.cfg.config.get("col_fe", "").strip().upper()
         if col_fe:
             highlighted[col_fe] = "5-значный код"
-        highlighted[self.cfg.config.get("col_zay", "B").upper()] = "Заявка"
-        highlighted[self.cfg.config.get("col_name", "C").upper()] = "Название"
+
+        c_zay = self.cfg.config.get("col_zay", "B").strip().upper()
+        c_name = self.cfg.config.get("col_name", "C").strip().upper()
+        if c_zay == c_name:
+            highlighted[c_zay] = "Заявка + Название"
+        else:
+            highlighted[c_zay] = "Заявка"
+            highlighted[c_name] = "Название"
 
         ExcelPreviewDialog(self, path, highlighted_cols=highlighted)
 
@@ -332,8 +345,11 @@ class ProcessTab(ttk.Frame):
         if not self.do_files.get() and not self.do_previews.get():
             messagebox.showwarning("Внимание", "Выберите хотя бы одно действие (основные файлы или превью)!")
             return
-        if not self.cfg.nominations:
-            messagebox.showerror("Ошибка", "Справочник номинаций пуст! Заполните его на вкладке '2. Справочники и настройки'.")
+        if not self.cfg.nominations and not self.auto_gen_noms.get():
+            messagebox.showerror(
+                "Ошибка",
+                "Справочник номинаций пуст! Заполните его на вкладке '2. Справочники' или включите авто-генерацию.",
+            )
             return
 
         excel = self.excel_path.get().strip()
@@ -358,9 +374,13 @@ class ProcessTab(ttk.Frame):
         self.clear_log()
         threading.Thread(target=self._run_pipeline, daemon=True).start()
 
-    def _save_generated_nom(self, phrase: str, code: str) -> None:
-        self.cfg.set_nomination(phrase, code)
-        self.after(0, self.master.master.tab_dicts._refresh_nom_tree)
+    def _refresh_dicts_tab_safe(self) -> None:
+        try:
+            top = self.winfo_toplevel()
+            if hasattr(top, "tab_dicts"):
+                top.tab_dicts._refresh_nom_tree()
+        except Exception:
+            pass
 
     def _run_pipeline(self) -> None:
         try:
@@ -369,6 +389,10 @@ class ProcessTab(ttk.Frame):
             self.log(f"=== ЗАПУСК: {mode_str} ===", "header")
             self.after(0, lambda: self.status_var.set("Чтение Excel..."))
 
+            def _save_generated_nom(phrase: str, code: str) -> None:
+                self.cfg.set_nomination(phrase, code)
+                self.after(0, self._refresh_dicts_tab_safe)
+
             parser = ExcelParser(
                 nominations_dict=self.cfg.nominations,
                 col_fe=self.cfg.config.get("col_fe", ""),
@@ -376,7 +400,10 @@ class ProcessTab(ttk.Frame):
                 col_name=self.cfg.config.get("col_name", "C"),
                 filename_template=self.cfg.config.get("filename_template", "{fe} {nom} № {zay} {name}"),
                 auto_generate_noms=self.auto_gen_noms.get(),
-                on_new_nomination=self._save_generated_nom,
+                on_new_nomination=_save_generated_nom,
+                sample_raw=self.cfg.config.get("sample_combined_raw", ""),
+                sample_zay=self.cfg.config.get("sample_combined_zay", ""),
+                sample_name=self.cfg.config.get("sample_combined_name", ""),
                 logger=self.log,
             )
 
@@ -429,6 +456,7 @@ class ProcessTab(ttk.Frame):
                 )
             self.log("=" * 55, "header")
             self.after(0, lambda: (self.progress_bar.configure(value=100), self.status_var.set("Завершено ✓")))
+
         except Exception as e:
             err_text = str(e)
             self.log(f"\n[КРИТИЧЕСКАЯ ОШИБКА]: {err_text}", "error")

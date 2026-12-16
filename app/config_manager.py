@@ -15,7 +15,11 @@ class ConfigManager:
         "col_zay": "B",
         "col_name": "C",
         "filename_template": "{fe} {nom} № {zay} {name}",
+        "sample_combined_raw": "",
+        "sample_combined_zay": "",
+        "sample_combined_name": "",
     }
+
 
     DEFAULT_FORMATS = [".mp3", ".wav", ".mp4", ".mov", ".jpg", ".png"]
 

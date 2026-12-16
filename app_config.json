@@ -6,5 +6,8 @@
     "col_fe": "",
     "col_zay": "B",
     "col_name": "C",
-    "filename_template": "{fe} {nom} № {zay} {name}"
+    "filename_template": "{fe} {nom} № {zay} {name}",
+    "sample_combined_raw": "",
+    "sample_combined_zay": "",
+    "sample_combined_name": ""
 }

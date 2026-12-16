@@ -14,7 +14,7 @@ RenameMap = Dict[int, Tuple[Optional[str], Optional[str]]]
 class ExcelParser:
     """Быстрый парсер Excel-таблицы с предкомпилированным поиском номинаций."""
 
-    NOMINATION_KEYWORDS = ("блок", "дефиле", "dance", "вокал", "дэнс", "шоу", "косплей", "танец", "cover", "кавер")
+    NOMINATION_KEYWORDS = ("блок", "дефиле", "dance", "вокал", "дэнс", "шоу", "косплей", "танец", "cover", "кавер") #сюда можно добавить еще слова триггеры
     BOUNDARY = r'[\s:;,.\-—()\[\]«»"]'
 
     def __init__(

@@ -1,0 +1,312 @@
+import re
+import tkinter as tk
+from tkinter import messagebox, ttk
+from app.config_manager import ConfigManager
+from app.text_utils import TextUtils
+from app.ui.clipboard import ClipboardHelper
+
+
+class DictionariesTab(ttk.Frame):
+    """Объединённая вкладка справочника номинаций, форматов, столбцов Excel и шаблона имени."""
+
+    DEFAULT_TEMPLATE = "{fe} {nom} № {zay} {name}"
+
+    def __init__(self, parent: ttk.Notebook, config_manager: ConfigManager):
+        super().__init__(parent, padding=10)
+        self.cfg = config_manager
+
+        self.col_fe = tk.StringVar(value=self.cfg.config.get("col_fe", ""))
+        self.col_zay = tk.StringVar(value=self.cfg.config.get("col_zay", "B"))
+        self.col_name = tk.StringVar(value=self.cfg.config.get("col_name", "C"))
+        self.template_var = tk.StringVar(
+            value=self.cfg.config.get("filename_template", self.DEFAULT_TEMPLATE)
+        )
+        self.preview_var = tk.StringVar()
+
+        self._build_ui()
+        self._update_template_preview()
+
+    def sync_to_config(self) -> None:
+        self.cfg.config["col_fe"] = self.col_fe.get().strip().upper()
+        self.cfg.config["col_zay"] = self.col_zay.get().strip().upper() or "B"
+        self.cfg.config["col_name"] = self.col_name.get().strip().upper() or "C"
+        self.cfg.config["filename_template"] = self.template_var.get().strip() or self.DEFAULT_TEMPLATE
+
+    def _build_ui(self) -> None:
+        self.columnconfigure(0, weight=3)
+        self.columnconfigure(1, weight=2)
+        self.rowconfigure(0, weight=1)
+
+        self._build_nominations_panel()
+        self._build_right_panel()
+
+    # ==========================================
+    # ЛЕВАЯ ПАНЕЛЬ: СПРАВОЧНИК НОМИНАЦИЙ
+    # ==========================================
+    def _build_nominations_panel(self) -> None:
+        left_frame = ttk.LabelFrame(self, text=" Справочник сокращений номинаций (регистр не важен) ", padding=10)
+        left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+
+        tree_container = ttk.Frame(left_frame)
+        tree_container.pack(fill="both", expand=True, pady=(0, 8))
+
+        self.nom_tree = ttk.Treeview(tree_container, columns=("phrase", "code"), show="headings", selectmode="browse")
+        self.nom_tree.heading("phrase", text="Название номинации (как в Excel)")
+        self.nom_tree.heading("code", text="Код")
+        self.nom_tree.column("phrase", width=330)
+        self.nom_tree.column("code", width=90, anchor="center")
+
+        scroll = ttk.Scrollbar(tree_container, orient="vertical", command=self.nom_tree.yview)
+        self.nom_tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.nom_tree.pack(side="left", fill="both", expand=True)
+
+        self.nom_tree.bind("<<TreeviewSelect>>", self._on_nom_select)
+        self.nom_tree.bind("<Control-KeyPress>", self._on_tree_keypress)
+
+        edit_frame = ttk.Frame(left_frame)
+        edit_frame.pack(fill="x")
+        edit_frame.columnconfigure(0, weight=1)
+
+        ttk.Label(edit_frame, text="Название номинации:").grid(row=0, column=0, sticky="w")
+        ttk.Label(edit_frame, text="Код:").grid(row=0, column=1, sticky="w", padx=(8, 0))
+
+        self.phrase_entry = ttk.Entry(edit_frame)
+        self.phrase_entry.grid(row=1, column=0, sticky="ew", pady=(2, 8))
+        ClipboardHelper.bind_entry(self.phrase_entry)
+
+        self.code_entry = ttk.Entry(edit_frame, width=10)
+        self.code_entry.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=(2, 8))
+        ClipboardHelper.bind_entry(self.code_entry)
+
+        btn_row = ttk.Frame(edit_frame)
+        btn_row.grid(row=2, column=0, columnspan=2, sticky="ew")
+
+        ttk.Button(btn_row, text="Сохранить запись", command=self._save_nom).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ttk.Button(btn_row, text="Вставить из буфера (Ctrl+V)", command=self._paste_bulk_noms).pack(side="left", padx=4)
+        ttk.Button(btn_row, text="Удалить", command=self._delete_nom).pack(side="right", padx=(4, 0))
+
+        self._refresh_nom_tree()
+
+    def _refresh_nom_tree(self) -> None:
+        for item in self.nom_tree.get_children():
+            self.nom_tree.delete(item)
+        for k, v in sorted(self.cfg.nominations.items()):
+            self.nom_tree.insert("", "end", values=(k, v))
+
+    def _on_nom_select(self, _event) -> None:
+        sel = self.nom_tree.selection()
+        if sel:
+            vals = self.nom_tree.item(sel[0], "values")
+            self.phrase_entry.delete(0, "end")
+            self.phrase_entry.insert(0, vals[0])
+            self.code_entry.delete(0, "end")
+            self.code_entry.insert(0, vals[1])
+
+    def _save_nom(self) -> None:
+        phrase = self.phrase_entry.get().strip()
+        code = self.code_entry.get().strip()
+        if not phrase or not code:
+            messagebox.showwarning("Внимание", "Заполните оба поля: название номинации и код!")
+            return
+        self.cfg.set_nomination(phrase, code)  # <-- Было save_nominations
+        self._refresh_nom_tree()
+        self.phrase_entry.delete(0, "end")
+        self.code_entry.delete(0, "end")
+
+    def _delete_nom(self) -> None:
+        sel = self.nom_tree.selection()
+        if not sel:
+            return
+        phrase = self.nom_tree.item(sel[0], "values")[0]
+        self.cfg.remove_nomination(phrase)
+        self._refresh_nom_tree()
+
+    def _on_tree_keypress(self, event: tk.Event) -> str | None:
+        if event.keycode == 86:  # Ctrl+V по таблице
+            self._paste_bulk_noms()
+            return "break"
+        return None
+
+    def _paste_bulk_noms(self) -> None:
+        try:
+            clip_text = self.clipboard_get()
+        except tk.TclError:
+            return
+
+        added = 0
+        for line in clip_text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = re.split(r"\t+|\s*[:=]\s*", line, maxsplit=1)
+            if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+                self.cfg.save_nominations(parts[0], parts[1])
+                added += 1
+
+        if added > 0:
+            self._refresh_nom_tree()
+            messagebox.showinfo("Импорт из буфера", f"Успешно добавлено/обновлено номинаций: {added}")
+        else:
+            messagebox.showwarning(
+                "Формат буфера",
+                "Не удалось распознать пары 'Номинация — Код'.\n"
+                "Скопируйте два столбца из Excel или строки вида:\nОдиночное дефиле : ОД",
+            )
+
+    # ==========================================
+    # ПРАВАЯ ПАНЕЛЬ: ФОРМАТЫ, СТОЛБЦЫ И ШАБЛОН ИМЕНИ
+    # ==========================================
+    def _build_right_panel(self) -> None:
+        right_container = ttk.Frame(self)
+        right_container.grid(row=0, column=1, sticky="nsew")
+        right_container.rowconfigure(0, weight=1)
+        right_container.columnconfigure(0, weight=1)
+
+        # 1. Блок расширений
+        ext_frame = ttk.LabelFrame(right_container, text=" Разрешённые форматы ", padding=8)
+        ext_frame.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
+
+        list_box_frame = ttk.Frame(ext_frame)
+        list_box_frame.pack(fill="both", expand=True, pady=(0, 6))
+
+        self.ext_listbox = tk.Listbox(list_box_frame, font=("Consolas", 10), selectmode="browse", height=5)
+        ext_scroll = ttk.Scrollbar(list_box_frame, orient="vertical", command=self.ext_listbox.yview)
+        self.ext_listbox.configure(yscrollcommand=ext_scroll.set)
+        ext_scroll.pack(side="right", fill="y")
+        self.ext_listbox.pack(side="left", fill="both", expand=True)
+        self.ext_listbox.bind("<Control-KeyPress>", self._on_listbox_keypress)
+
+        ttk.Label(ext_frame, text="Добавить форматы (можно списком через Ctrl+V):").pack(anchor="w")
+        self.new_ext_entry = ttk.Entry(ext_frame)
+        self.new_ext_entry.pack(fill="x", pady=(2, 6))
+        ClipboardHelper.bind_entry(self.new_ext_entry)
+
+        ext_btns = ttk.Frame(ext_frame)
+        ext_btns.pack(fill="x")
+        ttk.Button(ext_btns, text="Добавить", command=self._add_ext).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ttk.Button(ext_btns, text="Удалить", command=self._del_ext).pack(side="right", fill="x", expand=True, padx=(4, 0))
+
+        self._refresh_ext_list()
+
+        # 2. Блок столбцов Excel
+        col_frame = ttk.LabelFrame(right_container, text=" Столбцы таблицы Excel ", padding=8)
+        col_frame.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+
+        ttk.Label(col_frame, text="5-значный номер (необяз.):").grid(row=0, column=0, sticky="w", pady=2)
+        e_fe = ttk.Entry(col_frame, textvariable=self.col_fe, width=6, justify="center")
+        e_fe.grid(row=0, column=1, padx=8, pady=2)
+        ClipboardHelper.bind_entry(e_fe)
+
+        ttk.Label(col_frame, text="Номер заявки (№):").grid(row=1, column=0, sticky="w", pady=2)
+        e_zay = ttk.Entry(col_frame, textvariable=self.col_zay, width=6, justify="center")
+        e_zay.grid(row=1, column=1, padx=8, pady=2)
+        ClipboardHelper.bind_entry(e_zay)
+
+        ttk.Label(col_frame, text="Название номера:").grid(row=2, column=0, sticky="w", pady=2)
+        e_name = ttk.Entry(col_frame, textvariable=self.col_name, width=6, justify="center")
+        e_name.grid(row=2, column=1, padx=8, pady=2)
+        ClipboardHelper.bind_entry(e_name)
+
+        self.col_fe.trace_add("write", lambda *_: self._update_template_preview())
+
+        # 3. Конструктор шаблона имени файла
+        tpl_frame = ttk.LabelFrame(right_container, text=" Конструктор имени файла ", padding=8)
+        tpl_frame.grid(row=2, column=0, sticky="ew")
+
+        ttk.Label(tpl_frame, text="Шаблон (нажмите на тег для вставки):").pack(anchor="w")
+
+        tags_bar = ttk.Frame(tpl_frame)
+        tags_bar.pack(fill="x", pady=(3, 5))
+        for tag_text, hint in [
+            ("{fe}", "5-зн. код"),
+            ("{nom}", "Номинация"),
+            ("{zay}", "№ заявки"),
+            ("{name}", "Название"),
+        ]:
+            ttk.Button(
+                tags_bar,
+                text=f"+ {tag_text}",
+                width=9,
+                command=lambda t=tag_text: self._insert_template_tag(t),
+            ).pack(side="left", padx=(0, 3))
+
+        self.tpl_entry = ttk.Entry(tpl_frame, textvariable=self.template_var, font=("Consolas", 9))
+        self.tpl_entry.pack(fill="x", pady=(0, 6))
+        ClipboardHelper.bind_entry(self.tpl_entry)
+
+        self.template_var.trace_add("write", lambda *_: self._update_template_preview())
+
+        ttk.Label(tpl_frame, text="Так будет выглядеть имя файла:", foreground="#555555").pack(anchor="w")
+        preview_lbl = ttk.Label(
+            tpl_frame,
+            textvariable=self.preview_var,
+            font=("Consolas", 9, "bold"),
+            foreground="#0f766e",
+            wraplength=310,
+        )
+        preview_lbl.pack(anchor="w", pady=(2, 8))
+
+        tpl_btns = ttk.Frame(tpl_frame)
+        tpl_btns.pack(fill="x")
+        ttk.Button(tpl_btns, text="Сохранить настройки", command=self._save_all_settings).pack(
+            side="left", fill="x", expand=True, padx=(0, 4)
+        )
+        ttk.Button(tpl_btns, text="Сброс", width=8, command=self._reset_template).pack(side="right")
+
+    def _insert_template_tag(self, tag: str) -> None:
+        self.tpl_entry.insert(tk.INSERT, tag)
+        self.tpl_entry.focus_set()
+
+    def _reset_template(self) -> None:
+        self.template_var.set(self.DEFAULT_TEMPLATE)
+
+    def _update_template_preview(self) -> None:
+        sample_fe = "10101" if self.col_fe.get().strip() else ""
+        preview_base = TextUtils.format_filename_template(
+            template=self.template_var.get(),
+            fe=sample_fe,
+            nom="ОД",
+            zay="015",
+            name="Название выступления",
+        )
+        self.preview_var.set(f"{preview_base}.mp3")
+
+    def _refresh_ext_list(self) -> None:
+        self.ext_listbox.delete(0, "end")
+        for ext in self.cfg.formats:
+            self.ext_listbox.insert("end", ext)
+
+    def _add_ext(self) -> None:
+        raw = self.new_ext_entry.get().strip()
+        if not raw:
+            return
+        items = re.split(r"[\s,;]+", raw)
+        self.cfg.add_formats(items)
+        self._refresh_ext_list()
+        self.new_ext_entry.delete(0, "end")
+
+    def _del_ext(self) -> None:
+        sel = self.ext_listbox.curselection()
+        if not sel:
+            return
+        ext = self.ext_listbox.get(sel[0])
+        self.cfg.remove_format(ext)
+        self._refresh_ext_list()
+
+    def _on_listbox_keypress(self, event: tk.Event) -> str | None:
+        if event.keycode == 86:
+            try:
+                clip_text = self.clipboard_get()
+                items = re.split(r"[\s,;]+", clip_text.strip())
+                self.cfg.add_formats(items)
+                self._refresh_ext_list()
+            except tk.TclError:
+                pass
+            return "break"
+        return None
+
+    def _save_all_settings(self) -> None:
+        self.sync_to_config()
+        self.cfg.save_config()
+        messagebox.showinfo("Сохранено", "Настройки столбцов и шаблон имени успешно сохранены!")

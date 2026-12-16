@@ -1,0 +1,10 @@
+{
+    "excel_path": "C:\\Users\\user\\Downloads\\Telegram Desktop\\Taymingi_khuyaymenki.xlsx",
+    "files_dir": "C:\\Users\\user\\Desktop\\Tablets Fest",
+    "preview_dir": "",
+    "error_dir": "C:\\Users\\user\\Desktop\\Tablets Fest\\errors",
+    "col_fe": "",
+    "col_zay": "B",
+    "col_name": "C",
+    "filename_template": "{fe} {nom} № {zay} {name}"
+}

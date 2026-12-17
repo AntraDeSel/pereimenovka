@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 from typing import Any, Dict, List
 
 
@@ -8,6 +9,7 @@ class ConfigManager:
 
     DEFAULT_CONFIG = {
         "excel_path": "",
+        "sheet_name": "",
         "files_dir": "",
         "preview_dir": "",
         "error_dir": "",
@@ -18,13 +20,11 @@ class ConfigManager:
         "sample_combined_raw": "",
         "sample_combined_zay": "",
         "sample_combined_name": "",
-        # Настройки автоматического 5-значного кода по блоку:
         "auto_fe_enabled": False,
-        "auto_fe_base": "10000",       # База для 1-го блока (напр. 10000 -> 1 блок = 10100 или 10000)
-        "auto_fe_step": "100",         # Шаг на каждый блок (напр. 100 -> Блок 1: 10100, Блок 2: 10200)
-        "auto_fe_increment": True,     # True = 10101, 10102... внутри блока; False = 10100 для всего блока
+        "auto_fe_base": "10000",
+        "auto_fe_step": "100",
+        "auto_fe_increment": True,
     }
-
 
     DEFAULT_FORMATS = [".mp3", ".wav", ".mp4", ".mov", ".jpg", ".png"]
 
@@ -34,16 +34,19 @@ class ConfigManager:
         self.nominations_path = os.path.join(base_dir, "nominations.json")
         self.formats_path = os.path.join(base_dir, "allowed_formats.json")
 
+        bundled_dir = getattr(sys, "_MEIPASS", base_dir)
+        bundled_noms_path = os.path.join(bundled_dir, "nominations.json")
+
         loaded_cfg = self._load_json(self.config_path, {})
         self.config: Dict[str, Any] = {
             **self.DEFAULT_CONFIG,
             **(loaded_cfg if isinstance(loaded_cfg, dict) else {}),
         }
 
-        raw_noms: Dict[str, str] = self._load_json(self.nominations_path, {})
+        noms_source = self.nominations_path if os.path.exists(self.nominations_path) else bundled_noms_path
+        raw_noms: Dict[str, str] = self._load_json(noms_source, {})
         raw_formats: List[str] = self._load_json(self.formats_path, self.DEFAULT_FORMATS.copy())
 
-        # Нормализуем регистр сразу при загрузке
         self.nominations: Dict[str, str] = {}
         for k, v in raw_noms.items():
             clean_k = str(k).strip().lower()
@@ -82,8 +85,12 @@ class ConfigManager:
         if not self.config.get("files_dir") and os.path.isdir(os.path.join(self.base_dir, "files")):
             self.config["files_dir"] = os.path.join(self.base_dir, "files")
 
-        if not self.config.get("preview_dir") and os.path.isdir(os.path.join(self.base_dir, "Previev")):
-            self.config["preview_dir"] = os.path.join(self.base_dir, "Previev")
+        if not self.config.get("preview_dir"):
+            for folder_name in ["Preview", "Previev", "previews", "Превью"]:
+                candidate = os.path.join(self.base_dir, folder_name)
+                if os.path.isdir(candidate):
+                    self.config["preview_dir"] = candidate
+                    break
 
         if not self.config.get("error_dir") and os.path.isdir(os.path.join(self.base_dir, "error_files")):
             self.config["error_dir"] = os.path.join(self.base_dir, "error_files")

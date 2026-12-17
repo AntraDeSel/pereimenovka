@@ -1,6 +1,5 @@
-import datetime
 import re
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Set, Tuple
 import openpyxl
 from openpyxl.utils import column_index_from_string
 from app.combined_cell_parser import CombinedCellExtractor
@@ -12,16 +11,17 @@ RenameMap = Dict[int, Tuple[Optional[str], Optional[str]]]
 
 
 class ExcelParser:
-    """Быстрый парсер Excel-таблицы с предкомпилированным поиском номинаций, расчётом {fe} и аудитом заявок."""
+    """Быстрый парсер Excel-таблицы с выбором листа, защитой от дубликатов, расчётом {fe} и аудитом."""
 
     NOMINATION_KEYWORDS = (
         "блок", "дефиле", "dance", "вокал", "дэнс", "шоу", "косплей", "танец", "cover", "кавер"
-    )  # сюда можно добавить еще слова-триггеры
+    )
     BOUNDARY = r'[\s:;,.\-—()\[\]«»"]'
 
     def __init__(
         self,
         nominations_dict: Dict[str, str],
+        sheet_name: str = "",
         col_fe: str = "",
         col_zay: str = "B",
         col_name: str = "C",
@@ -37,6 +37,7 @@ class ExcelParser:
         auto_fe_increment: bool = True,
         logger: Optional[LogCallback] = None,
     ):
+        self.sheet_name = sheet_name.strip()
         self.col_fe = self._clean_col_letter(col_fe, "5-значный номер", required=False)
         self.col_zay = self._clean_col_letter(col_zay, "Номер заявки", required=True)
         self.col_name = self._clean_col_letter(col_name, "Название номера", required=True)
@@ -61,8 +62,11 @@ class ExcelParser:
         self._compiled_nom_pattern = self._build_nomination_regex(self.sorted_nominations)
         self._generator = NominationGenerator(self.sorted_nominations)
 
-        # Подробная информация по каждой заявке из таблицы для аудита пропусков (Этап 4)
         self.entries_info: Dict[int, Dict[str, Any]] = {}
+
+    @property
+    def active_nomination_codes(self) -> Set[str]:
+        return set(self.sorted_nominations.values())
 
     @staticmethod
     def _clean_col_letter(raw_col: Any, field_title: str = "", required: bool = False) -> str:
@@ -112,7 +116,6 @@ class ExcelParser:
 
     @staticmethod
     def _extract_block_number(header_text: str) -> Optional[int]:
-        """Извлекает номер блока из заголовка ('1 блок', 'Блок №2', '2-й блок')."""
         m1 = re.search(r"(\d+)\s*(?:-?[йяе])?\s*блок", header_text, flags=re.IGNORECASE)
         if m1:
             return int(m1.group(1))
@@ -134,21 +137,6 @@ class ExcelParser:
         match = re.search(r"(?:№|#|N)\s*(\d+)|^(\d+)$", text, flags=re.IGNORECASE)
         return int(match.group(1) or match.group(2)) if match else None
 
-    @staticmethod
-    def _extract_header_from_row(row: tuple, start_col_idx: int = 0) -> str:
-        """Собирает текст заголовка из ячеек строки, игнорируя время и столбцы левее заявки."""
-        parts = []
-        for cell in row[start_col_idx:]:
-            if cell is None:
-                continue
-            if isinstance(cell, (datetime.time, datetime.datetime)):
-                continue
-            val_str = str(cell).strip()
-            if re.fullmatch(r"\d{1,2}[:.]\d{2}(?:[:.]\d{2})?", val_str):
-                continue
-            parts.append(val_str)
-        return re.sub(r"\s+", " ", " ".join(parts)).strip()
-
     def _compute_auto_fe(self, block_num: int, index_in_block: int) -> str:
         val = self.auto_fe_base + (block_num * self.auto_fe_step) + (index_in_block if self.auto_fe_increment else 0)
         return str(max(0, val)).zfill(5)[-5:]
@@ -157,7 +145,12 @@ class ExcelParser:
         self.logger("\n--- Этап 1: Разбор таблицы Excel ---", "header")
         wb = openpyxl.load_workbook(excel_path, data_only=True, read_only=True)
         try:
-            sheet = wb.active
+            if self.sheet_name and self.sheet_name in wb.sheetnames:
+                sheet = wb[self.sheet_name]
+            else:
+                sheet = wb.active
+            self.logger(f"  Активный лист таблицы: «{sheet.title}»", "info")
+
             idx_fe = column_index_from_string(self.col_fe) - 1 if self.col_fe else None
             idx_zay = column_index_from_string(self.col_zay) - 1
             idx_name = column_index_from_string(self.col_name) - 1
@@ -169,6 +162,7 @@ class ExcelParser:
             block_seen: bool = False
 
             rename_map: RenameMap = {}
+            duplicate_ids: Set[int] = set()
             self.entries_info.clear()
 
             if self.is_combined_col:
@@ -188,18 +182,28 @@ class ExcelParser:
 
                 if zay_num is not None:
                     index_in_block += 1
-                    if zay_num in rename_map:
-                        self.logger(
-                            f"  [ВНИМАНИЕ! Стр. {row_num:03d}] Дубликат заявки № {zay_num} в таблице (перезаписана)",
-                            "warn",
-                        )
-
                     zay_num_padded = str(zay_num).zfill(3)
 
-                    # Приоритет: сначала берём из столбца Excel, если пусто и включена авто-генерация — считаем по блоку
                     fe_code = TextUtils.extract_five_digit_code(val_fe) if self.col_fe else None
                     if not fe_code and self.auto_fe_enabled:
                         fe_code = self._compute_auto_fe(current_block_num, index_in_block)
+
+                    # Защита от дубликатов заявок в Excel
+                    if zay_num in rename_map or zay_num in duplicate_ids:
+                        duplicate_ids.add(zay_num)
+                        prev_row = self.entries_info.get(zay_num, {}).get("row", "?")
+                        dup_err = f"Дубликат заявки № {zay_num} в Excel (строки {prev_row} и {row_num})"
+                        self.logger(f"  [ОШИБКА! Стр. {row_num:03d}] {dup_err} — отправлена в карантин", "error")
+                        rename_map[zay_num] = (None, dup_err)
+                        self.entries_info[zay_num] = {
+                            "row": row_num,
+                            "block": current_block_num,
+                            "nom": current_nom_code,
+                            "name": str_c,
+                            "fe": fe_code or "",
+                            "error": dup_err,
+                        }
+                        continue
 
                     if current_nom_code is None:
                         err_msg = (
@@ -234,7 +238,7 @@ class ExcelParser:
                             "error": None,
                         }
                 else:
-                    header_text = self._extract_header_from_row(row, start_col_idx=idx_zay)
+                    header_text = TextUtils.extract_header_from_row(row, start_col_idx=idx_zay)
                     if not header_text:
                         continue
                     explicit_block = self._extract_block_number(header_text)

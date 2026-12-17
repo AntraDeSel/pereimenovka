@@ -1,16 +1,17 @@
+import datetime
 import re
-from typing import Any, Optional
+from typing import Any, Iterable, List, Optional
 
 
 class TextUtils:
     """Статические утилиты для очистки имён файлов и извлечения номеров заявок."""
 
+    VALID_TEMPLATE_TAGS = {"fe", "nom", "zay", "name"}
+
     @staticmethod
     def normalize_text(text: Any) -> str:
         cleaned = str(text).lower().replace("ё", "е")
-        # 1. Убираем время вида 12:30 или 12:30:00 (если попало в текст)
         cleaned = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", " ", cleaned)
-        # 2. Убираем "1 блок", "1 блок:", "1 блок -", "блок 1", "блок №1" в начале строки
         cleaned = re.sub(r"^(?:\d+\s*блок|блок\s*(?:№\s*)?\d+)\s*[:\-—.]?\s*", "", cleaned)
         cleaned = re.sub(r"\s+", " ", cleaned)
         cleaned = re.sub(r"\s*-\s*", "-", cleaned)
@@ -19,8 +20,22 @@ class TextUtils:
     @staticmethod
     def sanitize_filename(name: Any) -> str:
         cleaned = str(name).replace("\n", " ").replace("\r", " ")
-        # Удаляем запрещённые в Windows символы и хвостовые точки/пробелы
         return re.sub(r'[\\/*?:"<>|]', "", cleaned).strip().rstrip(". ")
+
+    @staticmethod
+    def extract_header_from_row(row: tuple, start_col_idx: int = 0) -> str:
+        """Собирает текст заголовка из ячеек строки, игнорируя время и столбцы левее заявки."""
+        parts = []
+        for cell in row[start_col_idx:]:
+            if cell is None:
+                continue
+            if isinstance(cell, (datetime.time, datetime.datetime)):
+                continue
+            val_str = str(cell).strip()
+            if re.fullmatch(r"\d{1,2}[:.]\d{2}(?:[:.]\d{2})?", val_str):
+                continue
+            parts.append(val_str)
+        return re.sub(r"\s+", " ", " ".join(parts)).strip()
 
     @staticmethod
     def extract_five_digit_code(cell_value: Any) -> Optional[str]:
@@ -35,7 +50,10 @@ class TextUtils:
         return match.group(1).zfill(5) if match else None
 
     @staticmethod
-    def extract_main_zayavka_id(filename_without_ext: str) -> Optional[int]:
+    def extract_main_zayavka_id(
+        filename_without_ext: str,
+        known_codes: Optional[Iterable[str]] = None,
+    ) -> Optional[int]:
         name = filename_without_ext.strip()
         if not name:
             return None
@@ -49,10 +67,18 @@ class TextUtils:
         if match_sign:
             return int(match_sign.group(1))
 
-        # 3. Код номинации (1-6 букв) + номер ("ОД 15", "ОД15_трек", "КАВЕР 015")
-        match_prefix = re.search(r"(?:^|\s)[А-ЯЁA-Z]{1,6}\s*(?:№\s*)?(\d+)(?:$|[\s._\-])", name, re.IGNORECASE)
-        if match_prefix:
-            return int(match_prefix.group(1))
+        # 3. Известный код номинации из справочника + номер ("ОД 15", "COV015_трек")
+        if known_codes:
+            sorted_codes = sorted({c.strip() for c in known_codes if c.strip()}, key=len, reverse=True)
+            if sorted_codes:
+                codes_pattern = "|".join(re.escape(c) for c in sorted_codes)
+                match_known = re.search(
+                    rf"(?:^|[\s._\-])(?:{codes_pattern})\s*(?:№\s*)?(\d+)(?:$|[\s._\-])",
+                    name,
+                    re.IGNORECASE,
+                )
+                if match_known:
+                    return int(match_known.group(1))
 
         # 4. Число в самом начале имени перед разделителем ("15_Название", "015 - Трек", "15.Название")
         match_start = re.match(r"^(\d+)(?:$|[\s._\-])", name)
@@ -61,11 +87,18 @@ class TextUtils:
     @staticmethod
     def extract_preview_id(filename_without_ext: str) -> Optional[int]:
         clean_name = filename_without_ext.strip()
+        if clean_name.isdigit():
+            return int(clean_name)
         match_sign = re.search(r"№\s*(\d+)", clean_name)
         if match_sign:
             return int(match_sign.group(1))
         match_start = re.match(r"^(\d+)(?:$|[\s._\-])", clean_name)
         return int(match_start.group(1)) if match_start else None
+
+    @staticmethod
+    def find_unknown_template_tags(template: str) -> List[str]:
+        found = re.findall(r"\{([^}]*)\}", template)
+        return [tag for tag in found if tag.lower() not in TextUtils.VALID_TEMPLATE_TAGS]
 
     @staticmethod
     def format_filename_template(

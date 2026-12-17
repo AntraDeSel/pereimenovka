@@ -1,8 +1,9 @@
 {
-    "excel_path": "C:\\Users\\olya\\Downloads\\Taymingi_khuyaymenki.xlsx",
-    "files_dir": "C:\\Users\\olya\\Downloads\\Desktop\\Tablets Fest",
+    "excel_path": "",
+    "sheet_name": "Лист1",
+    "files_dir": "",
     "preview_dir": "",
-    "error_dir": "C:\\Users\\olya\\Downloads\\Desktop\\Tablets Fest\\errors",
+    "error_dir": "",
     "col_fe": "",
     "col_zay": "B",
     "col_name": "C",

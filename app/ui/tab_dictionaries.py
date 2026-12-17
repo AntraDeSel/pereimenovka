@@ -197,7 +197,9 @@ class DictionariesTab(ttk.Frame):
             new_pairs = generator.scan_excel_and_generate(
                 excel_path=excel_path,
                 col_zay=self.col_zay.get().strip() or "B",
+                sheet_name=self.cfg.config.get("sheet_name", ""),
             )
+
         except Exception as e:
             messagebox.showerror("Ошибка анализа Excel", f"Не удалось проанализировать таблицу:\n{e}")
             return

@@ -1,9 +1,9 @@
-import datetime
 import re
 from typing import Dict, List, Set, Tuple
 import openpyxl
 from openpyxl.utils import column_index_from_string
 from app.text_utils import TextUtils
+
 
 class NominationGenerator:
     """Генерирует уникальные аббревиатуры строго из 3 букв на основе справочника и текста номинации."""
@@ -32,7 +32,6 @@ class NominationGenerator:
         if not meaningful:
             words = re.findall(r"[а-яa-z0-9]+", clean)
             meaningful = [w.upper() for w in words if w not in self.STOP_WORDS and not w.isdigit()]
-        # Оставляем только буквенные последовательности для формирования 3-буквенных кодов
         alpha_words = [re.sub(r"[^А-ЯA-Z]", "", w) for w in meaningful]
         return [w for w in alpha_words if w]
 
@@ -46,7 +45,6 @@ class NominationGenerator:
             w = words[0]
             if len(w) >= 3:
                 candidates.append(w[:3])
-                # Вариации: 1-я, 2-я и 4-я/5-я буквы
                 for idx in range(3, len(w)):
                     candidates.append(w[:2] + w[idx])
                 for idx in range(2, len(w)):
@@ -57,31 +55,24 @@ class NominationGenerator:
 
         elif len(words) == 2:
             w1, w2 = words[0], words[1]
-            # Вариант 1: 1 буква от первого + 2 буквы от второго ("Одиночное дефиле" -> "ОДЕ")
             if len(w2) >= 2:
                 candidates.append(w1[0] + w2[:2])
-            # Вариант 2: 2 буквы от первого + 1 буква от второго ("Одиночное дефиле" -> "ОДИ")
             if len(w1) >= 2:
                 candidates.append(w1[:2] + w2[0])
-            # Вариант 3: перебор других букв второго и первого слова
             for c2 in w2[1:]:
                 candidates.append(w1[0] + w2[0] + c2)
             for c1 in w1[1:]:
                 candidates.append(w1[0] + c1 + w2[0])
 
         else:
-            # 3 и более слов: первые буквы первых 3 значимых слов
             candidates.append(words[0][0] + words[1][0] + words[2][0])
-            # Если есть 4-е слово — пробуем его первую букву вместо 3-го
             if len(words) >= 4:
                 candidates.append(words[0][0] + words[1][0] + words[3][0])
-            # Перебор последующих букв 3-го и 2-го слов
             for c3 in words[2][1:]:
                 candidates.append(words[0][0] + words[1][0] + c3)
             for c2 in words[1][1:]:
                 candidates.append(words[0][0] + c2 + words[2][0])
 
-        # Гарантируем, что все базовые кандидаты имеют длину 3
         clean_candidates = []
         seen = set()
         for cand in candidates:
@@ -90,7 +81,6 @@ class NominationGenerator:
                 seen.add(c3)
                 clean_candidates.append(c3)
 
-        # Резервный перебор 3-й буквы по алфавиту, если все естественные комбинации заняты
         prefix2 = clean_candidates[0][:2]
         for letter in self.FALLBACK_LETTERS:
             alt = prefix2 + letter
@@ -119,24 +109,11 @@ class NominationGenerator:
         self.existing[clean_phrase] = chosen
         return chosen
 
-    @staticmethod
-    def _extract_header_from_row(row: tuple, start_col_idx: int = 0) -> str:
-        parts = []
-        for cell in row[start_col_idx:]:
-            if cell is None:
-                continue
-            if isinstance(cell, (datetime.time, datetime.datetime)):
-                continue
-            val_str = str(cell).strip()
-            if re.fullmatch(r"\d{1,2}[:.]\d{2}(?:[:.]\d{2})?", val_str):
-                continue
-            parts.append(val_str)
-        return re.sub(r"\s+", " ", " ".join(parts)).strip()
-
     def scan_excel_and_generate(
         self,
         excel_path: str,
         col_zay: str = "B",
+        sheet_name: str = "",
     ) -> List[Tuple[str, str]]:
         idx_zay = column_index_from_string(col_zay.strip().upper() or "B") - 1
         wb = openpyxl.load_workbook(excel_path, data_only=True, read_only=True)
@@ -151,7 +128,11 @@ class NominationGenerator:
         )
 
         try:
-            sheet = wb.active
+            if sheet_name and sheet_name in wb.sheetnames:
+                sheet = wb[sheet_name]
+            else:
+                sheet = wb.active
+
             for row in sheet.iter_rows(values_only=True):
                 val_zay = row[idx_zay] if idx_zay < len(row) else None
                 if val_zay is not None:
@@ -159,7 +140,7 @@ class NominationGenerator:
                     if re.search(r"(?:№|#|N)\s*\d+|^\d+$", z_str, flags=re.I):
                         continue
 
-                header_text = self._extract_header_from_row(row, start_col_idx=idx_zay)
+                header_text = TextUtils.extract_header_from_row(row, start_col_idx=idx_zay)
                 if not header_text:
                     continue
 

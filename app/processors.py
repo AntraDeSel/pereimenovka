@@ -1,13 +1,15 @@
 import os
 import shutil
 from abc import ABC, abstractmethod
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 from app.text_utils import TextUtils
 
 LogCallback = Callable[[str, str], None]
 ProgressCallback = Callable[[int, int], None]
 RenameMap = Dict[int, Tuple[Optional[str], Optional[str]]]
 HistoryRecord = Dict[str, str]
+IncidentRecord = Dict[str, str]
+
 
 class BaseFileProcessor(ABC):
     """Абстрактный базовый класс для обработчиков папок."""
@@ -29,6 +31,7 @@ class BaseFileProcessor(ABC):
         self.history: List[HistoryRecord] = []
         self.matched_ids: Set[int] = set()
         self.problem_ids: Dict[int, str] = {}
+        self.incidents: List[IncidentRecord] = []
 
     @staticmethod
     def _is_same_path(path_a: str, path_b: str) -> bool:
@@ -37,6 +40,7 @@ class BaseFileProcessor(ABC):
     @abstractmethod
     def process(self) -> Dict[str, int]:
         pass
+
 
 class MainFilesProcessor(BaseFileProcessor):
     """Переименовывает основные файлы выступлений и отправляет проблемные в папку карантина."""
@@ -48,6 +52,7 @@ class MainFilesProcessor(BaseFileProcessor):
         allowed_formats: List[str],
         dry_run: bool,
         error_dir: Optional[str] = None,
+        known_nom_codes: Optional[Iterable[str]] = None,
         logger: Optional[LogCallback] = None,
         progress_cb: Optional[ProgressCallback] = None,
     ):
@@ -56,6 +61,7 @@ class MainFilesProcessor(BaseFileProcessor):
             ext.strip().lower() if ext.strip().startswith(".") else f".{ext.strip().lower()}"
             for ext in allowed_formats
         }
+        self.known_nom_codes = set(known_nom_codes) if known_nom_codes else set()
         clean_err = error_dir.strip() if error_dir else ""
         self.error_dir = clean_err if clean_err else os.path.join(os.path.dirname(target_dir), "error_files")
 
@@ -69,6 +75,12 @@ class MainFilesProcessor(BaseFileProcessor):
     ) -> None:
         self.logger(f"  [КАРАНТИН -> {os.path.basename(self.error_dir)}] {folder_label}{filename} | {reason}", "error")
         self.stats["skipped_or_err"] += 1
+        self.incidents.append({
+            "stage": "Основные файлы (Карантин)",
+            "zay": str(zay_id).zfill(3) if zay_id is not None else "—",
+            "file": f"{folder_label}{filename}",
+            "reason": reason,
+        })
         if zay_id is not None:
             self.problem_ids[zay_id] = f"{filename} ({reason})"
 
@@ -113,7 +125,14 @@ class MainFilesProcessor(BaseFileProcessor):
             rel_dir = os.path.relpath(root, self.target_dir)
             folder_label = "" if rel_dir == "." else f"[{rel_dir}] "
 
-            zay_id = TextUtils.extract_main_zayavka_id(name_part)
+            zay_id = TextUtils.extract_main_zayavka_id(name_part, known_codes=self.known_nom_codes)
+
+            try:
+                if os.path.getsize(old_path) == 0:
+                    self._move_to_error(old_path, filename, "Пустой файл (0 байт)", folder_label, zay_id)
+                    continue
+            except OSError:
+                pass
 
             if ext.lower() not in self.allowed_exts:
                 self._move_to_error(old_path, filename, f"Недопустимый формат ({ext or 'нет'})", folder_label, zay_id)
@@ -159,6 +178,7 @@ class MainFilesProcessor(BaseFileProcessor):
 
         return self.stats
 
+
 class PreviewProcessor(BaseFileProcessor):
     """Синхронизирует имена превью с данными заявок из Excel."""
 
@@ -183,6 +203,12 @@ class PreviewProcessor(BaseFileProcessor):
             if zay_id is None:
                 self.logger(f"  [Пропуск] {folder_label}Нет номера заявки: {filename}", "warn")
                 self.stats["skipped_or_err"] += 1
+                self.incidents.append({
+                    "stage": "Превью",
+                    "zay": "—",
+                    "file": f"{folder_label}{filename}",
+                    "reason": "Не найден номер заявки в имени превью",
+                })
                 continue
 
             if zay_id in valid_map:
@@ -197,6 +223,12 @@ class PreviewProcessor(BaseFileProcessor):
                     self.logger(f"  [Конфликт] {folder_label}Файл '{new_filename}' уже существует!", "warn")
                     self.stats["skipped_or_err"] += 1
                     self.problem_ids[zay_id] = f"{filename} (конфликт имён)"
+                    self.incidents.append({
+                        "stage": "Превью",
+                        "zay": str(zay_id).zfill(3),
+                        "file": f"{folder_label}{filename}",
+                        "reason": f"Конфликт: '{new_filename}' уже существует",
+                    })
                     continue
 
                 prefix = "[ТЕСТ] " if self.dry_run else "[OK]   "
@@ -217,5 +249,10 @@ class PreviewProcessor(BaseFileProcessor):
             else:
                 self.logger(f"  [Не найдено] {folder_label}Заявка № {zay_id} отсутствует в Excel ({filename})", "warn")
                 self.stats["skipped_or_err"] += 1
-
+                self.incidents.append({
+                    "stage": "Превью",
+                    "zay": str(zay_id).zfill(3),
+                    "file": f"{folder_label}{filename}",
+                    "reason": f"Заявка № {zay_id} отсутствует или с ошибкой в Excel",
+                })
         return self.stats

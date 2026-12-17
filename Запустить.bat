@@ -7,7 +7,7 @@ if exist ".venv\Scripts\python.exe" (
 ) else if exist "venv\Scripts\python.exe" (
     set "PY_EXE=venv\Scripts\python.exe"
 ) else (
-    set "PY_EXE=python"
+    set "PY_EXE=py"
 )
 
 "%PY_EXE%" -c "import tkinterdnd2, openpyxl" 2>nul

@@ -9,5 +9,9 @@
     "filename_template": "{fe} {nom} № {zay} {name}",
     "sample_combined_raw": "",
     "sample_combined_zay": "",
-    "sample_combined_name": ""
+    "sample_combined_name": "",
+    "auto_fe_enabled": true,
+    "auto_fe_base": "10000",
+    "auto_fe_step": "100",
+    "auto_fe_increment": true
 }

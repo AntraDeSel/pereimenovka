@@ -39,9 +39,31 @@ class DictionariesTab(ttk.Frame):
         self.sample_name_var = tk.StringVar(value=self.cfg.config.get("sample_combined_name", ""))
         self.sample_test_var = tk.StringVar()
 
+        # Переменные для авто-генерации 5-значного кода по блоку (объявляем ДО _build_ui!)
+        self.auto_fe_enabled = tk.BooleanVar(value=bool(self.cfg.config.get("auto_fe_enabled", False)))
+        self.auto_fe_base = tk.StringVar(value=str(self.cfg.config.get("auto_fe_base", "10000")))
+        self.auto_fe_step = tk.StringVar(value=str(self.cfg.config.get("auto_fe_step", "100")))
+        self.auto_fe_increment = tk.BooleanVar(value=bool(self.cfg.config.get("auto_fe_increment", True)))
+        self.auto_fe_preview_var = tk.StringVar()
+
         self._build_ui()
         self._update_template_preview()
         self._on_columns_changed()
+
+    def _update_fe_preview(self) -> None:
+        self._update_template_preview()
+        if not self.auto_fe_enabled.get():
+            self.auto_fe_preview_var.set("Авто-генерация выключена (берётся из столбца Excel)")
+            return
+        try:
+            base = int(self.auto_fe_base.get().strip() or "10000")
+            step = int(self.auto_fe_step.get().strip() or "100")
+            inc = 1 if self.auto_fe_increment.get() else 0
+            b1 = str(max(0, base + 1 * step + inc)).zfill(5)[-5:]
+            b2 = str(max(0, base + 2 * step + inc)).zfill(5)[-5:]
+            self.auto_fe_preview_var.set(f"Пример: 1 блок → {b1} | 2 блок → {b2}")
+        except ValueError:
+            self.auto_fe_preview_var.set("Введите целые числа в поля 'База' и 'Шаг'")
 
     def sync_to_config(self) -> None:
         self.cfg.config["col_fe"] = self.col_fe.get().strip().upper()
@@ -51,6 +73,10 @@ class DictionariesTab(ttk.Frame):
         self.cfg.config["sample_combined_raw"] = self.sample_raw_var.get().strip()
         self.cfg.config["sample_combined_zay"] = self.sample_zay_var.get().strip()
         self.cfg.config["sample_combined_name"] = self.sample_name_var.get().strip()
+        self.cfg.config["auto_fe_enabled"] = self.auto_fe_enabled.get()
+        self.cfg.config["auto_fe_base"] = self.auto_fe_base.get().strip() or "10000"
+        self.cfg.config["auto_fe_step"] = self.auto_fe_step.get().strip() or "100"
+        self.cfg.config["auto_fe_increment"] = self.auto_fe_increment.get()
 
     def _build_ui(self) -> None:
         self.columnconfigure(0, weight=3)
@@ -201,7 +227,7 @@ class DictionariesTab(ttk.Frame):
                 f"Добавлено номинаций: {len(new_pairs)}. Вы можете отредактировать любой код вручную.",
             )
 
-    def _on_tree_keypress(self, event: tk.Event) -> str | None:
+    def _on_tree_keypress(self, event: tk.Event) -> "str | None":
         if event.keycode == 86:
             self._paste_bulk_noms()
             return "break"
@@ -243,7 +269,7 @@ class DictionariesTab(ttk.Frame):
         right_container.rowconfigure(0, weight=1)
         right_container.columnconfigure(0, weight=1)
 
-        # 1. Разрешённые форматы
+        # 1. Разрешённые форматы (row=0)
         ext_frame = ttk.LabelFrame(right_container, text=" Разрешённые форматы ", padding=8)
         ext_frame.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
 
@@ -278,7 +304,7 @@ class DictionariesTab(ttk.Frame):
 
         self._refresh_ext_list()
 
-        # 2. Столбцы Excel
+        # 2. Столбцы Excel (row=1)
         col_frame = ttk.LabelFrame(right_container, text=" Столбцы таблицы Excel ", padding=8)
         col_frame.grid(row=1, column=0, sticky="ew", pady=(0, 8))
 
@@ -301,7 +327,7 @@ class DictionariesTab(ttk.Frame):
         self.col_zay.trace_add("write", lambda *_: self._on_columns_changed())
         self.col_name.trace_add("write", lambda *_: self._on_columns_changed())
 
-        # 2.1. Блок обучения при совпадении столбцов (показывается динамически)
+        # 2.1. Блок обучения при совпадении столбцов (row=2, показывается динамически)
         self.combined_frame = ttk.LabelFrame(
             right_container,
             text=" Разбор объединённой ячейки (по примеру) ",
@@ -339,9 +365,49 @@ class DictionariesTab(ttk.Frame):
         for var in (self.sample_raw_var, self.sample_zay_var, self.sample_name_var):
             var.trace_add("write", lambda *_: self._update_combined_preview())
 
-        # 3. Конструктор шаблона имени
+        # 2.2. Блок авто-генерации 5-значного кода по номеру блока (row=3)
+        fe_frame = ttk.LabelFrame(right_container, text=" Авто-генерация 5-значного кода (по блоку) ", padding=8)
+        fe_frame.grid(row=3, column=0, sticky="ew", pady=(0, 8))
+
+        ttk.Checkbutton(
+            fe_frame,
+            text="Генерировать {fe} по блоку (если столбец пуст)",
+            variable=self.auto_fe_enabled,
+            command=self._update_fe_preview,
+        ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
+
+        ttk.Label(fe_frame, text="База:").grid(row=1, column=0, sticky="w")
+        e_base = ttk.Entry(fe_frame, textvariable=self.auto_fe_base, width=7, justify="center")
+        e_base.grid(row=1, column=1, padx=(4, 12))
+        ClipboardHelper.bind_entry(e_base)
+
+        ttk.Label(fe_frame, text="Шаг блока:").grid(row=1, column=2, sticky="w")
+        e_step = ttk.Entry(fe_frame, textvariable=self.auto_fe_step, width=6, justify="center")
+        e_step.grid(row=1, column=3, padx=(4, 0))
+        ClipboardHelper.bind_entry(e_step)
+
+        ttk.Checkbutton(
+            fe_frame,
+            text="Прибавлять порядковый номер внутри блока (+1, +2...)",
+            variable=self.auto_fe_increment,
+            command=self._update_fe_preview,
+        ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 2))
+
+        ttk.Label(
+            fe_frame,
+            textvariable=self.auto_fe_preview_var,
+            font=(AppTheme.FONT_MONO, 8, "bold"),
+            foreground=AppTheme.ACCENT,
+        ).grid(row=3, column=0, columnspan=4, sticky="w")
+
+        for v in (self.auto_fe_base, self.auto_fe_step):
+            v.trace_add("write", lambda *_: self._update_fe_preview())
+
+        self._update_fe_preview()
+
+        # 3. Конструктор шаблона имени (row=4)
         tpl_frame = ttk.LabelFrame(right_container, text=" Конструктор имени файла ", padding=8)
-        tpl_frame.grid(row=3, column=0, sticky="ew")
+        tpl_frame.grid(row=4, column=0, sticky="ew")
 
         ttk.Label(tpl_frame, text="Нажмите на тег для вставки в шаблон:", style="Muted.TLabel").pack(anchor="w")
         tags_bar = ttk.Frame(tpl_frame, style="Card.TFrame")
@@ -400,7 +466,6 @@ class DictionariesTab(ttk.Frame):
                 for row in sheet.iter_rows(values_only=True):
                     if col_idx < len(row) and row[col_idx] is not None:
                         val = re.sub(r"\s+", " ", str(row[col_idx])).strip()
-                        # Ищем строку, где есть и цифры, и буквы (похожую на заявку + название)
                         if re.search(r"\d+", val) and re.search(r"[а-яёa-z]{3,}", val, re.I):
                             if not re.search(r"\bблок\b", val, re.I):
                                 self.sample_raw_var.set(val)
@@ -441,7 +506,8 @@ class DictionariesTab(ttk.Frame):
         self.template_var.set(self.DEFAULT_TEMPLATE)
 
     def _update_template_preview(self) -> None:
-        sample_fe = "10101" if self.col_fe.get().strip() else ""
+        has_fe = bool(self.col_fe.get().strip()) or self.auto_fe_enabled.get()
+        sample_fe = "10101" if has_fe else ""
         preview_base = TextUtils.format_filename_template(
             template=self.template_var.get(),
             fe=sample_fe,
@@ -473,7 +539,7 @@ class DictionariesTab(ttk.Frame):
         self.cfg.remove_format(ext)
         self._refresh_ext_list()
 
-    def _on_listbox_keypress(self, event: tk.Event) -> str | None:
+    def _on_listbox_keypress(self, event: tk.Event) -> "str | None":
         if event.keycode == 86:
             try:
                 clip_text = self.clipboard_get()

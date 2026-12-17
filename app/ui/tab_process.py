@@ -4,7 +4,7 @@ import shutil
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 try:
     from tkinterdnd2 import DND_FILES
@@ -393,6 +393,13 @@ class ProcessTab(ttk.Frame):
                 self.cfg.set_nomination(phrase, code)
                 self.after(0, self._refresh_dicts_tab_safe)
 
+            try:
+                fe_base_val = int(self.cfg.config.get("auto_fe_base", "10000"))
+                fe_step_val = int(self.cfg.config.get("auto_fe_step", "100"))
+            except ValueError:
+                fe_base_val, fe_step_val = 10000, 100
+
+            # --- Этап 1: Разбор таблицы Excel ---
             parser = ExcelParser(
                 nominations_dict=self.cfg.nominations,
                 col_fe=self.cfg.config.get("col_fe", ""),
@@ -404,6 +411,10 @@ class ProcessTab(ttk.Frame):
                 sample_raw=self.cfg.config.get("sample_combined_raw", ""),
                 sample_zay=self.cfg.config.get("sample_combined_zay", ""),
                 sample_name=self.cfg.config.get("sample_combined_name", ""),
+                auto_fe_enabled=bool(self.cfg.config.get("auto_fe_enabled", False)),
+                auto_fe_base=fe_base_val,
+                auto_fe_step=fe_step_val,
+                auto_fe_increment=bool(self.cfg.config.get("auto_fe_increment", True)),
                 logger=self.log,
             )
 
@@ -411,7 +422,9 @@ class ProcessTab(ttk.Frame):
 
             full_history: List[HistoryRecord] = []
 
+            # --- Этап 2: Обработка основных файлов ---
             f_stats = {"ok": 0, "skipped_or_err": 0}
+            main_proc: Optional[MainFilesProcessor] = None
             if self.do_files.get():
                 main_proc = MainFilesProcessor(
                     target_dir=self.files_dir.get().strip(),
@@ -425,7 +438,9 @@ class ProcessTab(ttk.Frame):
                 f_stats = main_proc.process()
                 full_history.extend(main_proc.history)
 
+            # --- Этап 3: Обработка превью ---
             p_stats = {"ok": 0, "skipped_or_err": 0}
+            prev_proc: Optional[PreviewProcessor] = None
             if self.do_previews.get():
                 prev_proc = PreviewProcessor(
                     target_dir=self.preview_dir.get().strip(),
@@ -437,9 +452,52 @@ class ProcessTab(ttk.Frame):
                 p_stats = prev_proc.process()
                 full_history.extend(prev_proc.history)
 
+            # --- Этап 4: Обратная сверка заявок из Excel ---
+            self.log("\n--- Этап 4: Проверка полноты заявок из Excel ---", "header")
+            all_excel_ids = sorted(parser.entries_info.keys())
+
+            if self.do_files.get() and main_proc is not None:
+                missing_main = [z for z in all_excel_ids if z not in main_proc.matched_ids]
+                if missing_main:
+                    self.log(f"  [!] Заявки БЕЗ основного файла ({len(missing_main)} шт.):", "warn")
+                    for z_id in missing_main:
+                        info = parser.entries_info[z_id]
+                        z_str = str(z_id).zfill(3)
+                        if z_id in main_proc.problem_ids:
+                            detail = f"файл в карантине: {main_proc.problem_ids[z_id]}"
+                            tag = "error"
+                        elif info["error"]:
+                            detail = f"ошибка таблицы: {info['error']}"
+                            tag = "error"
+                        else:
+                            detail = "файл отсутствует в папке"
+                            tag = "warn"
+                        self.log(
+                            f"      • № {z_str} (Блок {info['block']}, {info['nom'] or '???'}) «{info['name']}» — {detail}",
+                            tag,
+                        )
+                else:
+                    self.log("  [OK] Для всех заявок из Excel найдены основные файлы!", "ok")
+
+            if self.do_previews.get() and prev_proc is not None:
+                missing_prev = [z for z in all_excel_ids if z not in prev_proc.matched_ids]
+                if missing_prev:
+                    self.log(f"  [!] Заявки БЕЗ превью ({len(missing_prev)} шт.):", "warn")
+                    for z_id in missing_prev:
+                        info = parser.entries_info[z_id]
+                        z_str = str(z_id).zfill(3)
+                        reason = prev_proc.problem_ids.get(z_id, "превью отсутствует в папке")
+                        self.log(
+                            f"      • № {z_str} (Блок {info['block']}, {info['nom'] or '???'}) «{info['name']}» — {reason}",
+                            "warn",
+                        )
+                else:
+                    self.log("  [OK] Для всех заявок из Excel найдены файлы превью!", "ok")
+
             if not is_dry and full_history:
                 self._save_history(full_history)
 
+            # --- Итоги ---
             self.log("\n" + "=" * 55, "header")
             self.log(" ИТОГИ ОБРАБОТКИ:", "header")
             if self.do_files.get():

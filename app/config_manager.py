@@ -18,6 +18,11 @@ class ConfigManager:
         "sample_combined_raw": "",
         "sample_combined_zay": "",
         "sample_combined_name": "",
+        # Настройки автоматического 5-значного кода по блоку:
+        "auto_fe_enabled": False,
+        "auto_fe_base": "10000",       # База для 1-го блока (напр. 10000 -> 1 блок = 10100 или 10000)
+        "auto_fe_step": "100",         # Шаг на каждый блок (напр. 100 -> Блок 1: 10100, Блок 2: 10200)
+        "auto_fe_increment": True,     # True = 10101, 10102... внутри блока; False = 10100 для всего блока
     }
 
 

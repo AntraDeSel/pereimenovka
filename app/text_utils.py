@@ -16,10 +16,10 @@ class TextUtils:
         cleaned = re.sub(r"\s*-\s*", "-", cleaned)
         return cleaned.strip()
 
-
     @staticmethod
     def sanitize_filename(name: Any) -> str:
         cleaned = str(name).replace("\n", " ").replace("\r", " ")
+        # Удаляем запрещённые в Windows символы и хвостовые точки/пробелы
         return re.sub(r'[\\/*?:"<>|]', "", cleaned).strip().rstrip(". ")
 
     @staticmethod
@@ -37,13 +37,26 @@ class TextUtils:
     @staticmethod
     def extract_main_zayavka_id(filename_without_ext: str) -> Optional[int]:
         name = filename_without_ext.strip()
+        if not name:
+            return None
+
+        # 1. Имя состоит только из цифр ("15", "015")
         if name.isdigit():
             return int(name)
+
+        # 2. Явный знак номера в любом месте ("Трек № 15", "ОД №015 Название")
         match_sign = re.search(r"№\s*(\d+)", name)
         if match_sign:
             return int(match_sign.group(1))
-        match = re.search(r"(?:^|\s)[А-ЯЁA-Z]{1,6}\s*(?:№\s*)?(\d+)", name, re.IGNORECASE)
-        return int(match.group(1)) if match else None
+
+        # 3. Код номинации (1-6 букв) + номер ("ОД 15", "ОД15_трек", "КАВЕР 015")
+        match_prefix = re.search(r"(?:^|\s)[А-ЯЁA-Z]{1,6}\s*(?:№\s*)?(\d+)(?:$|[\s._\-])", name, re.IGNORECASE)
+        if match_prefix:
+            return int(match_prefix.group(1))
+
+        # 4. Число в самом начале имени перед разделителем ("15_Название", "015 - Трек", "15.Название")
+        match_start = re.match(r"^(\d+)(?:$|[\s._\-])", name)
+        return int(match_start.group(1)) if match_start else None
 
     @staticmethod
     def extract_preview_id(filename_without_ext: str) -> Optional[int]:
@@ -77,4 +90,3 @@ class TextUtils:
         result = re.sub(r"\{(fe|nom|zay|name)\}", _replace, raw_template, flags=re.IGNORECASE)
         result = re.sub(r"\s{2,}", " ", result).strip()
         return TextUtils.sanitize_filename(result)
-

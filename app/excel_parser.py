@@ -3,18 +3,20 @@ import re
 from typing import Any, Callable, Dict, Optional, Tuple
 import openpyxl
 from openpyxl.utils import column_index_from_string
+from app.combined_cell_parser import CombinedCellExtractor
 from app.nomination_generator import NominationGenerator
 from app.text_utils import TextUtils
-from app.combined_cell_parser import CombinedCellExtractor
 
 LogCallback = Callable[[str, str], None]
 RenameMap = Dict[int, Tuple[Optional[str], Optional[str]]]
 
 
 class ExcelParser:
-    """Быстрый парсер Excel-таблицы с предкомпилированным поиском номинаций."""
+    """Быстрый парсер Excel-таблицы с предкомпилированным поиском номинаций, расчётом {fe} и аудитом заявок."""
 
-    NOMINATION_KEYWORDS = ("блок", "дефиле", "dance", "вокал", "дэнс", "шоу", "косплей", "танец", "cover", "кавер") #сюда можно добавить еще слова триггеры
+    NOMINATION_KEYWORDS = (
+        "блок", "дефиле", "dance", "вокал", "дэнс", "шоу", "косплей", "танец", "cover", "кавер"
+    )  # сюда можно добавить еще слова-триггеры
     BOUNDARY = r'[\s:;,.\-—()\[\]«»"]'
 
     def __init__(
@@ -29,6 +31,10 @@ class ExcelParser:
         sample_raw: str = "",
         sample_zay: str = "",
         sample_name: str = "",
+        auto_fe_enabled: bool = False,
+        auto_fe_base: int = 10000,
+        auto_fe_step: int = 100,
+        auto_fe_increment: bool = True,
         logger: Optional[LogCallback] = None,
     ):
         self.col_fe = self._clean_col_letter(col_fe, "5-значный номер", required=False)
@@ -38,6 +44,11 @@ class ExcelParser:
         self.auto_generate_noms = auto_generate_noms
         self.on_new_nomination = on_new_nomination
         self.logger = logger or (lambda msg, tag="info": None)
+
+        self.auto_fe_enabled = auto_fe_enabled
+        self.auto_fe_base = auto_fe_base
+        self.auto_fe_step = auto_fe_step
+        self.auto_fe_increment = auto_fe_increment
 
         self.is_combined_col = self.col_zay == self.col_name
         self._combined_extractor = (
@@ -49,7 +60,10 @@ class ExcelParser:
         self.sorted_nominations = self._prepare_nominations(nominations_dict)
         self._compiled_nom_pattern = self._build_nomination_regex(self.sorted_nominations)
         self._generator = NominationGenerator(self.sorted_nominations)
-        
+
+        # Подробная информация по каждой заявке из таблицы для аудита пропусков (Этап 4)
+        self.entries_info: Dict[int, Dict[str, Any]] = {}
+
     @staticmethod
     def _clean_col_letter(raw_col: Any, field_title: str = "", required: bool = False) -> str:
         text = str(raw_col or "").strip()
@@ -97,6 +111,17 @@ class ExcelParser:
         return None
 
     @staticmethod
+    def _extract_block_number(header_text: str) -> Optional[int]:
+        """Извлекает номер блока из заголовка ('1 блок', 'Блок №2', '2-й блок')."""
+        m1 = re.search(r"(\d+)\s*(?:-?[йяе])?\s*блок", header_text, flags=re.IGNORECASE)
+        if m1:
+            return int(m1.group(1))
+        m2 = re.search(r"блок\s*(?:№\s*)?(\d+)", header_text, flags=re.IGNORECASE)
+        if m2:
+            return int(m2.group(1))
+        return None
+
+    @staticmethod
     def _extract_row_zayavka_num(cell_val: Any) -> Optional[int]:
         if cell_val is None:
             return None
@@ -124,6 +149,10 @@ class ExcelParser:
             parts.append(val_str)
         return re.sub(r"\s+", " ", " ".join(parts)).strip()
 
+    def _compute_auto_fe(self, block_num: int, index_in_block: int) -> str:
+        val = self.auto_fe_base + (block_num * self.auto_fe_step) + (index_in_block if self.auto_fe_increment else 0)
+        return str(max(0, val)).zfill(5)[-5:]
+
     def parse(self, excel_path: str) -> RenameMap:
         self.logger("\n--- Этап 1: Разбор таблицы Excel ---", "header")
         wb = openpyxl.load_workbook(excel_path, data_only=True, read_only=True)
@@ -135,7 +164,12 @@ class ExcelParser:
 
             current_nom_code: Optional[str] = None
             missing_nom_title: Optional[str] = None
+            current_block_num: int = 1
+            index_in_block: int = 0
+            block_seen: bool = False
+
             rename_map: RenameMap = {}
+            self.entries_info.clear()
 
             if self.is_combined_col:
                 self.logger(f"  [Режим одного столбца '{self.col_zay}']: включено разделение номера и названия", "info")
@@ -153,6 +187,7 @@ class ExcelParser:
                     zay_num = self._extract_row_zayavka_num(val_b)
 
                 if zay_num is not None:
+                    index_in_block += 1
                     if zay_num in rename_map:
                         self.logger(
                             f"  [ВНИМАНИЕ! Стр. {row_num:03d}] Дубликат заявки № {zay_num} в таблице (перезаписана)",
@@ -160,7 +195,11 @@ class ExcelParser:
                         )
 
                     zay_num_padded = str(zay_num).zfill(3)
+
+                    # Приоритет: сначала берём из столбца Excel, если пусто и включена авто-генерация — считаем по блоку
                     fe_code = TextUtils.extract_five_digit_code(val_fe) if self.col_fe else None
+                    if not fe_code and self.auto_fe_enabled:
+                        fe_code = self._compute_auto_fe(current_block_num, index_in_block)
 
                     if current_nom_code is None:
                         err_msg = (
@@ -169,6 +208,14 @@ class ExcelParser:
                             else "Заявка идет до объявления первой номинации"
                         )
                         rename_map[zay_num] = (None, err_msg)
+                        self.entries_info[zay_num] = {
+                            "row": row_num,
+                            "block": current_block_num,
+                            "nom": None,
+                            "name": str_c,
+                            "fe": fe_code or "",
+                            "error": err_msg,
+                        }
                     else:
                         new_name = TextUtils.format_filename_template(
                             template=self.filename_template,
@@ -178,16 +225,32 @@ class ExcelParser:
                             name=str_c,
                         )
                         rename_map[zay_num] = (new_name, None)
+                        self.entries_info[zay_num] = {
+                            "row": row_num,
+                            "block": current_block_num,
+                            "nom": current_nom_code,
+                            "name": str_c,
+                            "fe": fe_code or "",
+                            "error": None,
+                        }
                 else:
                     header_text = self._extract_header_from_row(row, start_col_idx=idx_zay)
                     if not header_text:
                         continue
-
+                    explicit_block = self._extract_block_number(header_text)
+                    if explicit_block is not None:
+                        if not block_seen or explicit_block != current_block_num:
+                            current_block_num = explicit_block
+                            index_in_block = 0
+                            block_seen = True
                     matched_code = self._find_nomination_code(header_text)
                     if matched_code:
                         current_nom_code = matched_code
                         missing_nom_title = None
-                        self.logger(f"  [Стр. {row_num:03d}] Номинация '{current_nom_code}' <--- '{header_text}'", "info")
+                        self.logger(
+                            f"  [Стр. {row_num:03d} | Блок {current_block_num}] Номинация '{current_nom_code}' <--- '{header_text}'",
+                            "info",
+                        )
                     elif any(kw in header_text.lower() for kw in self.NOMINATION_KEYWORDS):
                         if self.auto_generate_noms:
                             clean_title = TextUtils.normalize_text(header_text)
@@ -199,18 +262,16 @@ class ExcelParser:
                             self._compiled_nom_pattern = self._build_nomination_regex(self.sorted_nominations)
                             if self.on_new_nomination:
                                 self.on_new_nomination(clean_title, new_code)
-
                             current_nom_code = new_code
                             missing_nom_title = None
                             self.logger(
-                                f"  [АВТО-КОД! Стр. {row_num:03d}] '{header_text}'  --->  '{new_code}'",
+                                f"  [АВТО-КОД! Стр. {row_num:03d} | Блок {current_block_num}] '{header_text}'  --->  '{new_code}'",
                                 "ok",
                             )
                         else:
                             current_nom_code = None
                             missing_nom_title = header_text
                             self.logger(f"  [ВНИМАНИЕ! Стр. {row_num:03d}] Номинация не в справочнике: '{header_text}'", "warn")
-
             self.logger(f"Загружено заявок из таблицы: {len(rename_map)}", "ok")
             return rename_map
         finally:

@@ -15,6 +15,7 @@ class ConfigManager:
         "col_zay": "B",
         "col_name": "C",
         "filename_template": "{fe} {nom} № {zay} {name}",
+        "fe_digits": 5,
     }
 
     DEFAULT_FORMATS = [".mp3", ".wav", ".mp4", ".mov", ".jpg", ".png"]
@@ -29,6 +30,12 @@ class ConfigManager:
         self.config: Dict[str, Any] = self.DEFAULT_CONFIG.copy()
         if isinstance(loaded_cfg, dict):
             self.config.update(loaded_cfg)
+
+        try:
+            digits = int(self.config.get("fe_digits", 5))
+            self.config["fe_digits"] = max(3, min(10, digits))
+        except (ValueError, TypeError):
+            self.config["fe_digits"] = 5
 
         raw_noms: Dict[str, str] = self._load_json(self.nominations_path, {})
         raw_formats: List[str] = self._load_json(self.formats_path, self.DEFAULT_FORMATS.copy())
@@ -71,8 +78,12 @@ class ConfigManager:
         if not self.config.get("files_dir") and os.path.isdir(os.path.join(self.base_dir, "files")):
             self.config["files_dir"] = os.path.join(self.base_dir, "files")
 
-        if not self.config.get("preview_dir") and os.path.isdir(os.path.join(self.base_dir, "Previev")):
-            self.config["preview_dir"] = os.path.join(self.base_dir, "Previev")
+        if not self.config.get("preview_dir"):
+            for prev_name in ("Preview", "preview", "Previev"):
+                cand = os.path.join(self.base_dir, prev_name)
+                if os.path.isdir(cand):
+                    self.config["preview_dir"] = cand
+                    break
 
         if not self.config.get("error_dir") and os.path.isdir(os.path.join(self.base_dir, "error_files")):
             self.config["error_dir"] = os.path.join(self.base_dir, "error_files")
@@ -106,6 +117,7 @@ class ConfigManager:
             self.save_formats()
 
     def save_config(self) -> None:
+        self.config.pop("fe_template", None)
         self._save_json(self.config_path, self.config)
 
     def save_nominations(self) -> None:

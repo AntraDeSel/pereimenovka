@@ -5,8 +5,6 @@ from typing import Any, Optional
 class TextUtils:
     """Статические утилиты для очистки имён файлов и извлечения номеров заявок."""
 
-    DEFAULT_FE_TEMPLATE = "{block}{sub:02d}{num:02d}"
-
     ROMAN_MAP = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
     CYRILLIC_TO_ROMAN_TRANS = str.maketrans({"Х": "X", "С": "C", "М": "M", "І": "I"})
     VALID_ROMAN_RE = re.compile(
@@ -67,7 +65,8 @@ class TextUtils:
         return re.sub(r'[\\/*?:"<>|]', "", cleaned).strip()
 
     @staticmethod
-    def extract_five_digit_code(cell_value: Any) -> Optional[str]:
+    def extract_code_with_digits(cell_value: Any, digits: int = 5) -> Optional[str]:
+        """Извлекает числовой код из ячейки Excel и дополняет нулями до заданной длины."""
         if cell_value is None:
             return None
         if isinstance(cell_value, float) and cell_value.is_integer():
@@ -75,40 +74,18 @@ class TextUtils:
         else:
             text = str(cell_value).strip()
 
-        match = re.search(r"(?<!\d)(\d{1,5})(?!\d)", text)
-        return match.group(1).zfill(5) if match else None
+        safe_digits = max(3, min(10, int(digits)))
+        match = re.search(rf"(?<!\d)(\d{{1,{safe_digits}}})(?!\d)", text)
+        return match.group(1).zfill(safe_digits) if match else None
 
-    @classmethod
-    def format_fe_code(cls, template: str, block: int, sub: int, num: int) -> str:
-        """Генерирует код выступления (например 10101) по пользовательскому шаблону."""
-        raw_tpl = (template or "").strip() or cls.DEFAULT_FE_TEMPLATE
-
-        def _replace(match: re.Match) -> str:
-            key = match.group(1).lower()
-            fmt_spec = match.group(2) or ""
-            val_map = {
-                "block": block,
-                "b": block,
-                "sub": sub,
-                "s": sub,
-                "num": num,
-                "n": num,
-            }
-            val = val_map.get(key, 0)
-            if fmt_spec:
-                try:
-                    return format(val, fmt_spec)
-                except ValueError:
-                    return str(val)
-            return str(val)
-
-        result = re.sub(
-            r"\{(block|b|sub|s|num|n)(?::([^}]+))?\}",
-            _replace,
-            raw_tpl,
-            flags=re.IGNORECASE,
-        )
-        return cls.sanitize_filename(result)
+    @staticmethod
+    def format_fe_code(block: int, sub: int, num: int, digits: int = 5) -> str:
+        """Генерирует код выступления заданной разрядности (например, 5 цифр -> 10101, 6 -> 010101)."""
+        safe_digits = max(3, min(10, int(digits)))
+        base_code = f"{block}{sub:02d}{num:02d}"
+        if len(base_code) < safe_digits:
+            return base_code.zfill(safe_digits)
+        return base_code[-safe_digits:]
 
     @classmethod
     def extract_main_zayavka_id(cls, filename_without_ext: str) -> Optional[int]:

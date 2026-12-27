@@ -7,6 +7,7 @@ from tkinterdnd2 import DND_FILES
 from app.config_manager import ConfigManager
 from app.excel_parser import ExcelParser
 from app.processors import MainFilesProcessor, PreviewProcessor
+from app.ui.audit_dialog import AuditDialog
 from app.ui.clipboard import ClipboardHelper
 from app.ui.excel_preview import ExcelPreviewDialog
 from app.ui.tooltip import attach_tooltip, create_colored_button
@@ -69,7 +70,7 @@ class ProcessTab(ttk.Frame):
         self.entry_preview = self._create_drop_row(
             paths_frame,
             3,
-            "Папка с превью (Previev):",
+            "Папка с превью (Preview):",
             self.preview_dir,
             is_file=False,
             entry_tip="Папка с картинками/превью выступлений. Имена синхронизируются по номеру заявки из Excel.",
@@ -89,7 +90,7 @@ class ProcessTab(ttk.Frame):
 
         chk_prev = ttk.Checkbutton(
             opts_frame,
-            text="Переименовать превью (Previev)",
+            text="Переименовать превью (Preview)",
             variable=self.do_previews,
             command=self._toggle_inputs,
         )
@@ -142,6 +143,23 @@ class ProcessTab(ttk.Frame):
             "Синий цвет — безопасный тест; зелёный — реальное переименование.",
         )
 
+        audit_btn = create_colored_button(
+            btn_frame,
+            text="🔍 Аудит файлов",
+            command=self._open_audit_dialog,
+            bg="#7c3aed",
+            hover_bg="#6d28d9",
+            font=("Segoe UI", 10, "bold"),
+            padx=14,
+            pady=8,
+        )
+        audit_btn.pack(side="left", padx=(10, 0))
+        attach_tooltip(
+            audit_btn,
+            "Открыть таблицу проверки комплектности: каким заявкам не хватает\n"
+            "музыки, превью или у каких файлов неверное расширение.",
+        )
+
         clear_btn = create_colored_button(
             btn_frame,
             text="Очистить журнал",
@@ -159,6 +177,7 @@ class ProcessTab(ttk.Frame):
         log_frame.pack(fill="both", expand=True)
 
         self.log_text = tk.Text(log_frame, wrap="word", font=("Consolas", 9), state="disabled", bg="#1e1e1e", fg="#d4d4d4")
+        ClipboardHelper.bind_text(self.log_text)
         scrollbar = ttk.Scrollbar(log_frame, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=scrollbar.set)
 
@@ -243,7 +262,6 @@ class ProcessTab(ttk.Frame):
                 "Открыть предпросмотр выбранной Excel-таблицы,\n"
                 "чтобы проверить буквы столбцов (№ заявки, название, 5-значный код).",
             )
-
         return entry
 
     def _open_excel_preview(self) -> None:
@@ -251,15 +269,34 @@ class ProcessTab(ttk.Frame):
         if not path or not os.path.isfile(path):
             messagebox.showwarning("Файл не выбран", "Сначала выберите или перетащите файл таблицы Excel (.xlsx)!")
             return
-
         highlighted = {}
         col_fe = self.cfg.config.get("col_fe", "").strip().upper()
         if col_fe:
             highlighted[col_fe] = "5-значный код"
         highlighted[self.cfg.config.get("col_zay", "B").upper()] = "Заявка"
         highlighted[self.cfg.config.get("col_name", "C").upper()] = "Название"
-
         ExcelPreviewDialog(self, path, highlighted_cols=highlighted)
+
+    def _open_audit_dialog(self) -> None:
+        self._auto_fill_error_dir()
+        self.sync_to_config()
+        self.cfg.save_config()
+        excel = self.excel_path.get().strip()
+        if not excel or not os.path.isfile(excel):
+            messagebox.showwarning("Файл не выбран", "Сначала выберите таблицу Excel (.xlsx)!")
+            return
+        f_dir = self.files_dir.get().strip()
+        if not f_dir or not os.path.isdir(f_dir):
+            messagebox.showwarning("Папка не выбрана", "Укажите корректную папку с основными файлами (files)!")
+            return
+        AuditDialog(
+            parent=self,
+            cfg=self.cfg,
+            excel_path=excel,
+            files_dir=f_dir,
+            preview_dir=self.preview_dir.get().strip(),
+            error_dir=self.error_dir.get().strip(),
+        )
 
     def _toggle_inputs(self) -> None:
         files_state = "normal" if self.do_files.get() else "disabled"
@@ -272,7 +309,6 @@ class ProcessTab(ttk.Frame):
         if raw.startswith("{") and raw.endswith("}"):
             raw = raw[1:-1]
         path = os.path.normpath(raw.split("} {")[0])
-
         if (expect_file and os.path.isfile(path)) or (not expect_file and os.path.isdir(path)):
             target_var.set(path)
             self._auto_fill_error_dir()
@@ -307,7 +343,6 @@ class ProcessTab(ttk.Frame):
             self.log_text.insert("end", message + "\n", tag)
             self.log_text.see("end")
             self.log_text.configure(state="disabled")
-
         self.after(0, _append)
 
     def clear_log(self) -> None:
@@ -319,35 +354,28 @@ class ProcessTab(ttk.Frame):
         self._auto_fill_error_dir()
         self.sync_to_config()
         self.cfg.save_config()
-
         if not self.do_files.get() and not self.do_previews.get():
             messagebox.showwarning("Внимание", "Выберите хотя бы одно действие (основные файлы или превью)!")
             return
-
         if not self.cfg.nominations:
             messagebox.showerror("Ошибка", "Справочник номинаций пуст! Заполните его на вкладке '2. Справочники и настройки'.")
             return
-
         excel = self.excel_path.get().strip()
         if not excel or not os.path.isfile(excel):
             messagebox.showerror("Ошибка", "Укажите корректный файл таблицы Excel (.xlsx)!")
             return
-
         if self.do_files.get() and not os.path.isdir(self.files_dir.get().strip()):
             messagebox.showerror("Ошибка", "Укажите корректную папку с основными файлами!")
             return
-
         if self.do_previews.get() and not os.path.isdir(self.preview_dir.get().strip()):
             messagebox.showerror("Ошибка", "Укажите корректную папку с превью!")
             return
-
         if not self.dry_run.get():
             if not messagebox.askyesno(
                 "Подтверждение",
                 "Тестовый режим ВЫКЛЮЧЕН.\nФайлы на диске будут реально переименованы.\n\nПродолжить?",
             ):
                 return
-
         self.run_btn.configure(state="disabled")
         self.clear_log()
         threading.Thread(target=self._run_pipeline, daemon=True).start()
@@ -364,10 +392,9 @@ class ProcessTab(ttk.Frame):
                 col_zay=self.cfg.config.get("col_zay", "B"),
                 col_name=self.cfg.config.get("col_name", "C"),
                 filename_template=self.cfg.config.get("filename_template", "{fe} {nom} № {zay} {name}"),
+                fe_template=self.cfg.config.get("fe_template", "{block}{sub:02d}{num:02d}"),
                 logger=self.log,
             )
-
-
             rename_map = parser.parse(self.excel_path.get().strip())
 
             f_stats = {"ok": 0, "skipped_or_err": 0}
@@ -394,21 +421,18 @@ class ProcessTab(ttk.Frame):
 
             self.log("\n" + "=" * 55, "header")
             self.log(" ИТОГИ ОБРАБОТКИ:", "header")
-
             if self.do_files.get():
                 self.log(f"  • Основных файлов переименовано : {f_stats['ok']}", "ok")
                 self.log(
                     f"  • Отправлено в карантин (ошибки): {f_stats['skipped_or_err']}",
                     "error" if f_stats["skipped_or_err"] else "info",
                 )
-
             if self.do_previews.get():
                 self.log(f"  • Превью переименовано          : {p_stats['ok']}", "ok")
                 self.log(
                     f"  • Превью пропущено/ошибок       : {p_stats['skipped_or_err']}",
                     "warn" if p_stats["skipped_or_err"] else "info",
                 )
-
             self.log("=" * 55, "header")
 
         except Exception as e:

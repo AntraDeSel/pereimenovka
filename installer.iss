@@ -1,13 +1,16 @@
 [Setup]
 AppName=Менеджер переименования заявок
-AppVersion=1.0
+AppVersion=1.1
 DefaultDirName={localappdata}\Programs\FestivalRenamer
 DefaultGroupName=Менеджер переименования заявок
 OutputDir=release
 OutputBaseFilename=FestivalRenamer_Setup
-Compression=lzma2
+Compression=lzma2/ultra64
 SolidCompression=yes
 PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"

@@ -11,6 +11,7 @@ class ConfigManager:
         "files_dir": "",
         "preview_dir": "",
         "error_dir": "",
+        "fe_mode": "auto",  # "auto" | "excel" | "none"
         "col_fe": "",
         "col_zay": "B",
         "col_name": "C",
@@ -30,6 +31,9 @@ class ConfigManager:
         self.config: Dict[str, Any] = self.DEFAULT_CONFIG.copy()
         if isinstance(loaded_cfg, dict):
             self.config.update(loaded_cfg)
+
+        if self.config.get("fe_mode") not in ("auto", "excel", "none"):
+            self.config["fe_mode"] = "excel" if self.config.get("col_fe") else "auto"
 
         try:
             digits = int(self.config.get("fe_digits", 5))

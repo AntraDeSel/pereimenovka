@@ -10,6 +10,7 @@ class TextUtils:
     VALID_ROMAN_RE = re.compile(
         r"^M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$"
     )
+    ROMAN_TOKEN_PATTERN = r"[IVXLCDMХСМІ]+"
 
     @classmethod
     def roman_to_int(cls, raw_roman: Any) -> Optional[int]:
@@ -35,23 +36,27 @@ class TextUtils:
     def extract_block_number(cls, header_text: str) -> Optional[int]:
         """Извлекает номер блока из заголовка (например: '1 блок', 'Блок 2', 'III БЛОК')."""
         text = str(header_text).strip()
-        m_before = re.search(r"(?:^|[\s(«\[])(\d+|[IVXLCDMХСМІ]+)\s*блок\b", text, flags=re.IGNORECASE)
+        m_before = re.search(rf"(?:^|[\s(«\[])(\d+|{cls.ROMAN_TOKEN_PATTERN})\s*блок\b", text, flags=re.IGNORECASE)
         if m_before:
             token = m_before.group(1)
             return int(token) if token.isdigit() else cls.roman_to_int(token)
 
-        m_after = re.search(r"\bблок\s*(?:№|#)?\s*(\d+|[IVXLCDMХСМІ]+)(?:$|[\s:;,.\-—)»\]])", text, flags=re.IGNORECASE)
+        m_after = re.search(
+            rf"\bблок\s*(?:№|#)?\s*(\d+|{cls.ROMAN_TOKEN_PATTERN})(?:$|[\s:;,.\-—)»\]])",
+            text,
+            flags=re.IGNORECASE,
+        )
         if m_after:
             token = m_after.group(1)
             return int(token) if token.isdigit() else cls.roman_to_int(token)
 
         return None
 
-    @staticmethod
-    def normalize_text(text: Any) -> str:
+    @classmethod
+    def normalize_text(cls, text: Any) -> str:
         cleaned = str(text).lower().replace("ё", "е")
         cleaned = re.sub(
-            r"^(?:\d+|[ivxlcdmхсм]+)\s*блок\s*[:\-—.]?\s*",
+            r"^(?:\d+|[ivxlcdmхсмі]+)\s*блок\s*[:\-—.]?\s*",
             "",
             cleaned,
         )
@@ -65,22 +70,20 @@ class TextUtils:
         return re.sub(r'[\\/*?:"<>|]', "", cleaned).strip()
 
     @staticmethod
-    def extract_code_with_digits(cell_value: Any, digits: int = 5) -> Optional[str]:
-        """Извлекает числовой код из ячейки Excel и дополняет нулями до заданной длины."""
+    def extract_raw_fe_code(cell_value: Any) -> Optional[str]:
+        """Извлекает готовый код выступления из ячейки Excel как очищенную строку."""
         if cell_value is None:
             return None
         if isinstance(cell_value, float) and cell_value.is_integer():
             text = str(int(cell_value))
         else:
             text = str(cell_value).strip()
-
-        safe_digits = max(3, min(10, int(digits)))
-        match = re.search(rf"(?<!\d)(\d{{1,{safe_digits}}})(?!\d)", text)
-        return match.group(1).zfill(safe_digits) if match else None
+        cleaned = TextUtils.sanitize_filename(text)
+        return cleaned if cleaned else None
 
     @staticmethod
     def format_fe_code(block: int, sub: int, num: int, digits: int = 5) -> str:
-        """Генерирует код выступления заданной разрядности (например, 5 цифр -> 10101, 6 -> 010101)."""
+        """Генерирует код выступления заданной разрядности (например, 5 цифр -> 10101)."""
         safe_digits = max(3, min(10, int(digits)))
         base_code = f"{block}{sub:02d}{num:02d}"
         if len(base_code) < safe_digits:
@@ -89,38 +92,40 @@ class TextUtils:
 
     @classmethod
     def extract_main_zayavka_id(cls, filename_without_ext: str) -> Optional[int]:
+        """Извлекает номер заявки (арабский или римский) из имени основного файла."""
         name = filename_without_ext.strip()
+        if not name:
+            return None
+
+        # 1. Имя целиком состоит из арабских или римских цифр ('15', 'IV', 'ХІІ')
         if name.isdigit():
             return int(name)
-
         roman_only = cls.roman_to_int(name)
         if roman_only is not None:
             return roman_only
 
-        match_arabic = re.search(r"(?:^|\s)[А-ЯЁA-Z]{1,3}\s*(?:№\s*)?(\d+)", name, re.IGNORECASE)
-        if match_arabic:
-            return int(match_arabic.group(1))
+        # 2. Знак номера в любом месте имени ('№ 15', '№IV', '# 7')
+        match_sign = re.search(rf"(?:№|#)\s*(\d+|{cls.ROMAN_TOKEN_PATTERN})(?:$|[\s._\-])", name, re.IGNORECASE)
+        if match_sign:
+            token = match_sign.group(1)
+            val = int(token) if token.isdigit() else cls.roman_to_int(token)
+            if val is not None:
+                return val
 
-        match_roman = re.search(
-            r"(?:^|\s)[А-ЯЁA-Z]{1,3}\s*(?:№\s*)?([IVXLCDMХСМІ]+)(?:$|[\s._\-])",
+        # 3. Код номинации + номер ('ОД 15', 'ОД IV', 'COV № 3', 'ВОК_XII')
+        match_nom_num = re.search(
+            rf"(?:^|[\s._\-])[А-ЯЁA-Z]{{1,4}}[\s._\-]*(?:№\s*)?(\d+|{cls.ROMAN_TOKEN_PATTERN})(?:$|[\s._\-])",
             name,
             re.IGNORECASE,
         )
-        if match_roman:
-            return cls.roman_to_int(match_roman.group(1))
+        if match_nom_num:
+            token = match_nom_num.group(1)
+            val = int(token) if token.isdigit() else cls.roman_to_int(token)
+            if val is not None:
+                return val
 
-        return None
-
-    @classmethod
-    def extract_preview_id(cls, filename_without_ext: str) -> Optional[int]:
-        clean_name = filename_without_ext.strip()
-
-        match_sign = re.search(r"№\s*(\d+|[IVXLCDMХСМІ]+)(?:$|[\s._\-])", clean_name, re.IGNORECASE)
-        if match_sign:
-            token = match_sign.group(1)
-            return int(token) if token.isdigit() else cls.roman_to_int(token)
-
-        match_start = re.match(r"^(\d+|[IVXLCDMХСМІ]+)(?:$|[\s._\-])", clean_name, re.IGNORECASE)
+        # 4. Номер в самом начале файла ('IV Название', '015_Название', 'XII. Трек')
+        match_start = re.match(rf"^(\d+|{cls.ROMAN_TOKEN_PATTERN})(?:$|[\s._\-])", name, re.IGNORECASE)
         if match_start:
             token = match_start.group(1)
             if token.isdigit():
@@ -131,6 +136,31 @@ class TextUtils:
 
         return None
 
+    @classmethod
+    def extract_preview_id(cls, filename_without_ext: str) -> Optional[int]:
+        """Извлекает номер заявки (арабский или римский) из имени превью."""
+        clean_name = filename_without_ext.strip()
+        if not clean_name:
+            return None
+
+        match_sign = re.search(rf"(?:№|#)\s*(\d+|{cls.ROMAN_TOKEN_PATTERN})(?:$|[\s._\-])", clean_name, re.IGNORECASE)
+        if match_sign:
+            token = match_sign.group(1)
+            val = int(token) if token.isdigit() else cls.roman_to_int(token)
+            if val is not None:
+                return val
+
+        match_start = re.match(rf"^(\d+|{cls.ROMAN_TOKEN_PATTERN})(?:$|[\s._\-])", clean_name, re.IGNORECASE)
+        if match_start:
+            token = match_start.group(1)
+            if token.isdigit():
+                return int(token)
+            val = cls.roman_to_int(token)
+            if val is not None:
+                return val
+
+        return cls.extract_main_zayavka_id(clean_name)
+
     @staticmethod
     def format_filename_template(
         template: str,
@@ -139,7 +169,7 @@ class TextUtils:
         zay: str = "",
         name: str = "",
     ) -> str:
-        """Подставляет переменные в шаблон имени и убирает лишние пробелы, если переменная пуста."""
+        """Подставляет переменные в шаблон имени и убирает лишние пробелы/разделители, если переменная пуста."""
         raw_template = template.strip() or "{fe} {nom} № {zay} {name}"
 
         replacements = {

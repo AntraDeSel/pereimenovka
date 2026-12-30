@@ -11,31 +11,34 @@ from app.ui.tooltip import attach_tooltip, create_colored_button
 class DictionariesTab(ttk.Frame):
     """Объединённая вкладка справочника номинаций, форматов, столбцов Excel и шаблона имени."""
 
-    DEFAULT_TEMPLATE = "{fe} {nom} № {zay} {name}"
+    DEFAULT_TEMPLATE_WITH_FE = "{fe} {nom} № {zay} {name}"
+    DEFAULT_TEMPLATE_NO_FE = "{nom} № {zay} {name}"
     DEFAULT_FE_DIGITS = 5
 
     def __init__(self, parent: ttk.Notebook, config_manager: ConfigManager):
         super().__init__(parent, padding=10)
         self.cfg = config_manager
 
+        self.fe_mode_var = tk.StringVar(value=self.cfg.config.get("fe_mode", "auto"))
         self.col_fe = tk.StringVar(value=self.cfg.config.get("col_fe", ""))
         self.col_zay = tk.StringVar(value=self.cfg.config.get("col_zay", "B"))
         self.col_name = tk.StringVar(value=self.cfg.config.get("col_name", "C"))
         self.fe_digits_var = tk.IntVar(value=int(self.cfg.config.get("fe_digits", self.DEFAULT_FE_DIGITS)))
         self.template_var = tk.StringVar(
-            value=self.cfg.config.get("filename_template", self.DEFAULT_TEMPLATE)
+            value=self.cfg.config.get("filename_template", self.DEFAULT_TEMPLATE_WITH_FE)
         )
         self.preview_var = tk.StringVar()
 
         self._build_ui()
-        self._update_template_preview()
+        self._on_fe_mode_change(initial=True)
 
     def sync_to_config(self) -> None:
+        self.cfg.config["fe_mode"] = self.fe_mode_var.get()
         self.cfg.config["col_fe"] = self.col_fe.get().strip().upper()
         self.cfg.config["col_zay"] = self.col_zay.get().strip().upper() or "B"
         self.cfg.config["col_name"] = self.col_name.get().strip().upper() or "C"
         self.cfg.config["fe_digits"] = int(self.fe_digits_var.get() or self.DEFAULT_FE_DIGITS)
-        self.cfg.config["filename_template"] = self.template_var.get().strip() or self.DEFAULT_TEMPLATE
+        self.cfg.config["filename_template"] = self.template_var.get().strip() or self.DEFAULT_TEMPLATE_NO_FE
 
     def _build_ui(self) -> None:
         self.columnconfigure(0, weight=3)
@@ -50,9 +53,9 @@ class DictionariesTab(ttk.Frame):
     # ==========================================
     def _build_nominations_panel(self) -> None:
         left_frame = ttk.LabelFrame(self, text=" Справочник сокращений номинаций (регистр не важен) ", padding=10)
-        left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        left_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
 
-        tree_container = ttk.Frame(left_frame)
+        tree_container = ttk.Frame(left_frame, style="Card.TFrame")
         tree_container.pack(fill="both", expand=True, pady=(0, 8))
 
         self.nom_tree = ttk.Treeview(tree_container, columns=("phrase", "code"), show="headings", selectmode="browse")
@@ -74,7 +77,7 @@ class DictionariesTab(ttk.Frame):
             "Можно нажать Ctrl+V прямо по таблице, чтобы вставить список из Excel.",
         )
 
-        edit_frame = ttk.Frame(left_frame)
+        edit_frame = ttk.Frame(left_frame, style="Card.TFrame")
         edit_frame.pack(fill="x")
         edit_frame.columnconfigure(0, weight=1)
 
@@ -91,7 +94,7 @@ class DictionariesTab(ttk.Frame):
         ClipboardHelper.bind_entry(self.code_entry)
         attach_tooltip(self.code_entry, "Короткий буквенный код номинации для имени файла, например: ОДН, COV, ВОК.")
 
-        btn_row = ttk.Frame(edit_frame)
+        btn_row = ttk.Frame(edit_frame, style="Card.TFrame")
         btn_row.grid(row=2, column=0, columnspan=2, sticky="ew")
 
         btn_save_nom = create_colored_button(
@@ -101,7 +104,7 @@ class DictionariesTab(ttk.Frame):
             bg="#16a34a",
             hover_bg="#15803d",
             padx=10,
-            pady=4,
+            pady=5,
         )
         btn_save_nom.pack(side="left", fill="x", expand=True, padx=(0, 4))
         attach_tooltip(btn_save_nom, "Добавить новую номинацию в справочник или обновить выбранную.")
@@ -110,10 +113,10 @@ class DictionariesTab(ttk.Frame):
             btn_row,
             text="📋 Из буфера (Ctrl+V)",
             command=self._paste_bulk_noms,
-            bg="#7c3aed",
-            hover_bg="#6d28d9",
+            bg="#4f46e5",
+            hover_bg="#4338ca",
             padx=10,
-            pady=4,
+            pady=5,
         )
         btn_paste_nom.pack(side="left", padx=4)
         attach_tooltip(
@@ -129,7 +132,7 @@ class DictionariesTab(ttk.Frame):
             bg="#dc2626",
             hover_bg="#b91c1c",
             padx=10,
-            pady=4,
+            pady=5,
         )
         btn_del_nom.pack(side="right", padx=(4, 0))
         attach_tooltip(btn_del_nom, "Удалить выбранную в таблице номинацию из справочника.")
@@ -215,10 +218,18 @@ class DictionariesTab(ttk.Frame):
         ext_frame = ttk.LabelFrame(right_container, text=" Разрешённые форматы ", padding=8)
         ext_frame.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
 
-        list_box_frame = ttk.Frame(ext_frame)
+        list_box_frame = ttk.Frame(ext_frame, style="Card.TFrame")
         list_box_frame.pack(fill="both", expand=True, pady=(0, 6))
 
-        self.ext_listbox = tk.Listbox(list_box_frame, font=("Consolas", 10), selectmode="browse", height=4)
+        self.ext_listbox = tk.Listbox(
+            list_box_frame,
+            font=("Consolas", 10),
+            selectmode="browse",
+            height=3,
+            bg="#f8fafc",
+            relief="solid",
+            bd=1,
+        )
         ext_scroll = ttk.Scrollbar(list_box_frame, orient="vertical", command=self.ext_listbox.yview)
         self.ext_listbox.configure(yscrollcommand=ext_scroll.set)
         ext_scroll.pack(side="right", fill="y")
@@ -226,13 +237,12 @@ class DictionariesTab(ttk.Frame):
         self.ext_listbox.bind("<Control-KeyPress>", self._on_listbox_keypress)
         attach_tooltip(self.ext_listbox, "Список допустимых расширений. Файлы других форматов попадут в папку карантина.")
 
-        ttk.Label(ext_frame, text="Добавить форматы (можно списком через Ctrl+V):").pack(anchor="w")
+        ttk.Label(ext_frame, text="Добавить форматы (через пробел или Ctrl+V):").pack(anchor="w")
         self.new_ext_entry = ttk.Entry(ext_frame)
         self.new_ext_entry.pack(fill="x", pady=(2, 6))
         ClipboardHelper.bind_entry(self.new_ext_entry)
-        attach_tooltip(self.new_ext_entry, "Введите одно или несколько расширений через пробел или запятую, например: mp3, wav, mp4")
 
-        ext_btns = ttk.Frame(ext_frame)
+        ext_btns = ttk.Frame(ext_frame, style="Card.TFrame")
         ext_btns.pack(fill="x")
 
         btn_add_ext = create_colored_button(
@@ -242,7 +252,7 @@ class DictionariesTab(ttk.Frame):
             bg="#2563eb",
             hover_bg="#1d4ed8",
             padx=8,
-            pady=3,
+            pady=4,
         )
         btn_add_ext.pack(side="left", fill="x", expand=True, padx=(0, 4))
 
@@ -253,65 +263,77 @@ class DictionariesTab(ttk.Frame):
             bg="#dc2626",
             hover_bg="#b91c1c",
             padx=8,
-            pady=3,
+            pady=4,
         )
         btn_del_ext.pack(side="right", fill="x", expand=True, padx=(4, 0))
 
         self._refresh_ext_list()
 
-        # 2. Блок столбцов Excel и разрядности кода
-        col_frame = ttk.LabelFrame(right_container, text=" Столбцы таблицы Excel ", padding=8)
-        col_frame.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        # 2. Блок режима кода выступления {fe}
+        fe_frame = ttk.LabelFrame(right_container, text=" Код выступления {fe} ", padding=8)
+        fe_frame.grid(row=1, column=0, sticky="ew", pady=(0, 8))
 
-        ttk.Label(col_frame, text="Столбец кода (пусто = авто):").grid(row=0, column=0, sticky="w", pady=2)
-        e_fe = ttk.Entry(col_frame, textvariable=self.col_fe, width=6, justify="center")
-        e_fe.grid(row=0, column=1, sticky="w", padx=8, pady=2)
-        ClipboardHelper.bind_entry(e_fe)
-        attach_tooltip(
-            e_fe,
-            "Латинская буква столбца Excel с кодом выступления.\n"
-            "Если оставить пустым — код сгенерируется автоматически.",
-        )
+        modes = [
+            ("auto", "Генерировать автоматически (по блокам и порядку)"),
+            ("excel", "Брать готовый код из столбца таблицы Excel"),
+            ("none", "Не использовать код выступления (без {fe})"),
+        ]
+        for val, text in modes:
+            rb = ttk.Radiobutton(
+                fe_frame,
+                text=text,
+                value=val,
+                variable=self.fe_mode_var,
+                command=self._on_fe_mode_change,
+            )
+            rb.pack(anchor="w", pady=1)
 
-        ttk.Label(col_frame, text="Количество цифр в коде {fe}:").grid(row=1, column=0, sticky="w", pady=2)
-        digits_combo = ttk.Combobox(
-            col_frame,
+        fe_params_row = ttk.Frame(fe_frame, style="Card.TFrame")
+        fe_params_row.pack(fill="x", pady=(6, 0))
+
+        self.lbl_col_fe = ttk.Label(fe_params_row, text="Столбец кода:")
+        self.lbl_col_fe.pack(side="left")
+        self.entry_col_fe = ttk.Entry(fe_params_row, textvariable=self.col_fe, width=5, justify="center")
+        self.entry_col_fe.pack(side="left", padx=(4, 14))
+        ClipboardHelper.bind_entry(self.entry_col_fe)
+
+        self.lbl_digits = ttk.Label(fe_params_row, text="Цифр (авто):")
+        self.lbl_digits.pack(side="left")
+        self.digits_combo = ttk.Combobox(
+            fe_params_row,
             textvariable=self.fe_digits_var,
             values=[3, 4, 5, 6, 7, 8],
             state="readonly",
             width=4,
             justify="center",
         )
-        digits_combo.grid(row=1, column=1, sticky="w", padx=8, pady=2)
-        digits_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_template_preview())
-        attach_tooltip(
-            digits_combo,
-            "Сколько цифр должно быть в коде выступления (по умолчанию 5: например, 10101).\n"
-            "Если выбрать больше 5, слева добавятся ведущие нули.",
-        )
+        self.digits_combo.pack(side="left", padx=(4, 0))
+        self.digits_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_template_preview())
 
-        ttk.Label(col_frame, text="Номер заявки (№):").grid(row=2, column=0, sticky="w", pady=2)
+        # 3. Блок основных столбцов Excel
+        col_frame = ttk.LabelFrame(right_container, text=" Основные столбцы таблицы Excel ", padding=8)
+        col_frame.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+
+        ttk.Label(col_frame, text="Номер заявки (№, вкл. римские):").grid(row=0, column=0, sticky="w", pady=2)
         e_zay = ttk.Entry(col_frame, textvariable=self.col_zay, width=6, justify="center")
-        e_zay.grid(row=2, column=1, sticky="w", padx=8, pady=2)
+        e_zay.grid(row=0, column=1, sticky="w", padx=8, pady=2)
         ClipboardHelper.bind_entry(e_zay)
 
-        ttk.Label(col_frame, text="Название номера:").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Label(col_frame, text="Название номера:").grid(row=1, column=0, sticky="w", pady=2)
         e_name = ttk.Entry(col_frame, textvariable=self.col_name, width=6, justify="center")
-        e_name.grid(row=3, column=1, sticky="w", padx=8, pady=2)
+        e_name.grid(row=1, column=1, sticky="w", padx=8, pady=2)
         ClipboardHelper.bind_entry(e_name)
 
-        # 3. Конструктор шаблона имени файла
+        # 4. Конструктор шаблона имени файла
         tpl_frame = ttk.LabelFrame(right_container, text=" Конструктор имени файла ", padding=8)
-        tpl_frame.grid(row=2, column=0, sticky="ew")
+        tpl_frame.grid(row=3, column=0, sticky="ew")
 
-        ttk.Label(tpl_frame, text="Шаблон (нажмите на тег для вставки):").pack(anchor="w")
-
-        tags_bar = ttk.Frame(tpl_frame)
-        tags_bar.pack(fill="x", pady=(3, 5))
+        tags_bar = ttk.Frame(tpl_frame, style="Card.TFrame")
+        tags_bar.pack(fill="x", pady=(0, 5))
 
         for tag_text, hint in [
-            ("{fe}", "Вставить тег кода выступления (например, 10101)"),
-            ("{nom}", "Вставить тег сокращённого кода номинации (например, ОД)"),
+            ("{fe}", "Вставить тег кода выступления"),
+            ("{nom}", "Вставить тег кода номинации (например, ОД)"),
             ("{zay}", "Вставить тег трёхзначного номера заявки (например, 015)"),
             ("{name}", "Вставить тег названия выступления из Excel"),
         ]:
@@ -322,28 +344,28 @@ class DictionariesTab(ttk.Frame):
                 bg="#0284c7",
                 hover_bg="#0369a1",
                 font=("Consolas", 8, "bold"),
-                padx=5,
+                padx=6,
                 pady=2,
             )
             tag_btn.pack(side="left", padx=(0, 4))
             attach_tooltip(tag_btn, hint)
 
         self.tpl_entry = ttk.Entry(tpl_frame, textvariable=self.template_var, font=("Consolas", 9))
-        self.tpl_entry.pack(fill="x", pady=(0, 6))
+        self.tpl_entry.pack(fill="x", pady=(0, 5))
         ClipboardHelper.bind_entry(self.tpl_entry)
         self.template_var.trace_add("write", lambda *_: self._update_template_preview())
 
-        ttk.Label(tpl_frame, text="Так будет выглядеть имя файла:", foreground="#555555").pack(anchor="w")
+        ttk.Label(tpl_frame, text="Пример итогового имени файла:", style="Muted.TLabel").pack(anchor="w")
         preview_lbl = ttk.Label(
             tpl_frame,
             textvariable=self.preview_var,
             font=("Consolas", 9, "bold"),
             foreground="#0f766e",
-            wraplength=310,
+            wraplength=330,
         )
         preview_lbl.pack(anchor="w", pady=(2, 8))
 
-        tpl_btns = ttk.Frame(tpl_frame)
+        tpl_btns = ttk.Frame(tpl_frame, style="Card.TFrame")
         tpl_btns.pack(fill="x")
 
         btn_save_cfg = create_colored_button(
@@ -353,7 +375,7 @@ class DictionariesTab(ttk.Frame):
             bg="#16a34a",
             hover_bg="#15803d",
             padx=10,
-            pady=4,
+            pady=5,
         )
         btn_save_cfg.pack(side="left", fill="x", expand=True, padx=(0, 4))
 
@@ -364,21 +386,43 @@ class DictionariesTab(ttk.Frame):
             bg="#64748b",
             hover_bg="#475569",
             padx=8,
-            pady=4,
+            pady=5,
         )
         btn_reset_tpl.pack(side="right")
+
+    def _on_fe_mode_change(self, initial: bool = False) -> None:
+        mode = self.fe_mode_var.get()
+        self.entry_col_fe.configure(state="normal" if mode == "excel" else "disabled")
+        self.digits_combo.configure(state="readonly" if mode == "auto" else "disabled")
+
+        if not initial:
+            cur_tpl = self.template_var.get().strip()
+            if mode == "none" and "{fe}" in cur_tpl.lower():
+                cleaned = re.sub(r"{fe}\s*", "", cur_tpl, flags=re.IGNORECASE).strip()
+                self.template_var.set(cleaned or self.DEFAULT_TEMPLATE_NO_FE)
+            elif mode in ("auto", "excel") and "{fe}" not in cur_tpl.lower():
+                self.template_var.set(f"{{fe}} {cur_tpl}".strip())
+
+        self._update_template_preview()
 
     def _insert_template_tag(self, tag: str) -> None:
         self.tpl_entry.insert(tk.INSERT, tag)
         self.tpl_entry.focus_set()
 
     def _reset_template(self) -> None:
-        self.template_var.set(self.DEFAULT_TEMPLATE)
+        mode = self.fe_mode_var.get()
+        self.template_var.set(self.DEFAULT_TEMPLATE_NO_FE if mode == "none" else self.DEFAULT_TEMPLATE_WITH_FE)
         self.fe_digits_var.set(self.DEFAULT_FE_DIGITS)
         self._update_template_preview()
 
     def _update_template_preview(self) -> None:
-        sample_fe = TextUtils.format_fe_code(block=1, sub=1, num=1, digits=int(self.fe_digits_var.get() or 5))
+        mode = self.fe_mode_var.get()
+        if mode == "auto":
+            sample_fe = TextUtils.format_fe_code(block=1, sub=1, num=1, digits=int(self.fe_digits_var.get() or 5))
+        elif mode == "excel":
+            sample_fe = "A-101"
+        else:
+            sample_fe = ""
         preview_base = TextUtils.format_filename_template(
             template=self.template_var.get(),
             fe=sample_fe,
@@ -423,13 +467,18 @@ class DictionariesTab(ttk.Frame):
         return None
 
     def _save_all_settings(self) -> None:
+        mode = self.fe_mode_var.get()
         try:
-            ExcelParser._clean_col_letter(self.col_fe.get(), "Столбец кода выступления")
+            col_fe_clean = ExcelParser._clean_col_letter(self.col_fe.get(), "Столбец кода выступления")
+            if mode == "excel" and not col_fe_clean:
+                messagebox.showerror("Не указан столбец", "Укажите букву столбца Excel, из которого нужно брать код выступления!")
+                return
             ExcelParser._clean_col_letter(self.col_zay.get() or "B", "Столбец номера заявки")
             ExcelParser._clean_col_letter(self.col_name.get() or "C", "Столбец названия номера")
         except ValueError as exc:
             messagebox.showerror("Некорректный столбец Excel", str(exc))
             return
+
         self.sync_to_config()
         self.cfg.save_config()
-        messagebox.showinfo("Сохранено", "Настройки столбцов и шаблон имени успешно сохранены!")
+        messagebox.showinfo("Сохранено", "Настройки успешно сохранены!")

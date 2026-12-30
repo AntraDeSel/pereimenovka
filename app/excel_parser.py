@@ -32,6 +32,7 @@ class ExcelParser:
     def __init__(
         self,
         nominations_dict: Dict[str, str],
+        fe_mode: str = "auto",
         col_fe: str = "",
         col_zay: str = "B",
         col_name: str = "C",
@@ -39,6 +40,7 @@ class ExcelParser:
         fe_digits: int = 5,
         logger: Optional[LogCallback] = None,
     ):
+        self.fe_mode = fe_mode if fe_mode in ("auto", "excel", "none") else "auto"
         self.col_fe = self._clean_col_letter(col_fe, "Столбец кода выступления")
         self.col_zay = self._clean_col_letter(col_zay, "Столбец номера заявки") or "B"
         self.col_name = self._clean_col_letter(col_name, "Столбец названия номера") or "C"
@@ -46,6 +48,9 @@ class ExcelParser:
         self.fe_digits = max(3, min(10, int(fe_digits)))
         self.logger = logger or (lambda msg, tag="info": None)
         self.sorted_nominations = self._prepare_nominations(nominations_dict)
+
+        if self.fe_mode == "excel" and not self.col_fe:
+            raise ValueError("Выбран режим 'Брать код из таблицы Excel', но не указана буква столбца.")
 
     @staticmethod
     def _clean_col_letter(raw_col: str, field_label: str = "Столбец") -> str:
@@ -104,11 +109,15 @@ class ExcelParser:
         if not text:
             return None
 
-        match_arabic = re.search(r"^(?:(?:№|#|N)\s*)?(\d+)$", text, flags=re.IGNORECASE)
+        match_arabic = re.search(r"^(?:(?:№|#|N)\s*)?(\d+)(?:\s*[.)])?$", text, flags=re.IGNORECASE)
         if match_arabic:
             return int(match_arabic.group(1))
 
-        match_roman = re.search(r"^(?:(?:№|#|N)\s*)?([IVXLCDMХСМІ]+)$", text, flags=re.IGNORECASE)
+        match_roman = re.search(
+            rf"^(?:(?:№|#|N)\s*)?({TextUtils.ROMAN_TOKEN_PATTERN})(?:\s*[.)])?$",
+            text,
+            flags=re.IGNORECASE,
+        )
         if match_roman:
             return TextUtils.roman_to_int(match_roman.group(1))
 
@@ -134,7 +143,7 @@ class ExcelParser:
             perf_idx: int = 0
 
             for row in range(1, sheet.max_row + 1):
-                val_fe = self._get_cell_val(sheet, self.col_fe, row)
+                val_fe = self._get_cell_val(sheet, self.col_fe, row) if self.fe_mode == "excel" else None
                 val_b = self._get_cell_val(sheet, self.col_zay, row)
                 val_c = self._get_cell_val(sheet, self.col_name, row)
 
@@ -170,38 +179,57 @@ class ExcelParser:
                         )
                     else:
                         perf_idx += 1
-                        manual_fe = (
-                            TextUtils.extract_code_with_digits(val_fe, self.fe_digits)
-                            if self.col_fe
-                            else None
-                        )
-                        effective_subblock = max(subblock_idx, 1)
-                        auto_fe = TextUtils.format_fe_code(
-                            block=current_block_num,
-                            sub=effective_subblock,
-                            num=perf_idx,
-                            digits=self.fe_digits,
-                        )
-                        fe_code = manual_fe or auto_fe
+                        fe_code: str = ""
+                        fe_error: Optional[str] = None
 
-                        new_name = TextUtils.format_filename_template(
-                            template=self.filename_template,
-                            fe=fe_code,
-                            nom=current_nom_code,
-                            zay=zay_num_padded,
-                            name=str_c,
-                        )
-                        records[zay_num] = ZayavkaRecord(
-                            zay_num=zay_num,
-                            zay_padded=zay_num_padded,
-                            row_num=row,
-                            block_num=current_block_num,
-                            nom_code=current_nom_code,
-                            fe_code=fe_code,
-                            raw_name=str_c,
-                            target_base_name=new_name,
-                            error_msg=None,
-                        )
+                        if self.fe_mode == "auto":
+                            effective_subblock = max(subblock_idx, 1)
+                            fe_code = TextUtils.format_fe_code(
+                                block=current_block_num,
+                                sub=effective_subblock,
+                                num=perf_idx,
+                                digits=self.fe_digits,
+                            )
+                        elif self.fe_mode == "excel":
+                            raw_fe = TextUtils.extract_raw_fe_code(val_fe)
+                            if not raw_fe:
+                                fe_error = f"Пустой код выступления в столбце {self.col_fe} (строка {row})"
+                            else:
+                                fe_code = raw_fe
+                        else:  # "none"
+                            fe_code = ""
+
+                        if fe_error:
+                            records[zay_num] = ZayavkaRecord(
+                                zay_num=zay_num,
+                                zay_padded=zay_num_padded,
+                                row_num=row,
+                                block_num=current_block_num,
+                                nom_code=current_nom_code,
+                                fe_code=None,
+                                raw_name=str_c,
+                                target_base_name=None,
+                                error_msg=fe_error,
+                            )
+                        else:
+                            new_name = TextUtils.format_filename_template(
+                                template=self.filename_template,
+                                fe=fe_code,
+                                nom=current_nom_code,
+                                zay=zay_num_padded,
+                                name=str_c,
+                            )
+                            records[zay_num] = ZayavkaRecord(
+                                zay_num=zay_num,
+                                zay_padded=zay_num_padded,
+                                row_num=row,
+                                block_num=current_block_num,
+                                nom_code=current_nom_code,
+                                fe_code=fe_code or None,
+                                raw_name=str_c,
+                                target_base_name=new_name,
+                                error_msg=None,
+                            )
                 else:
                     row_values = [
                         str(sheet.cell(row=row, column=col).value)
@@ -211,28 +239,30 @@ class ExcelParser:
                     header_text = re.sub(r"\s+", " ", " ".join(row_values)).strip()
                     if not header_text:
                         continue
-
                     detected_block = TextUtils.extract_block_number(header_text)
                     if detected_block is not None and detected_block != current_block_num:
                         current_block_num = detected_block
                         subblock_idx = 0
                         perf_idx = 0
                         self.logger(f"  [Стр. {row:03d}] Переход к Блоку № {current_block_num}", "header")
-
                     matched_code = self._find_nomination_code(header_text)
                     if matched_code:
                         current_nom_code = matched_code
                         missing_nom_title = None
                         subblock_idx += 1
                         perf_idx = 0
-                        sample_code = TextUtils.format_fe_code(
-                            block=current_block_num,
-                            sub=subblock_idx,
-                            num=1,
-                            digits=self.fe_digits,
-                        )
+                        if self.fe_mode == "auto":
+                            sample_code = TextUtils.format_fe_code(
+                                block=current_block_num,
+                                sub=subblock_idx,
+                                num=1,
+                                digits=self.fe_digits,
+                            )
+                            info_suffix = f" (старт кода: {sample_code})"
+                        else:
+                            info_suffix = ""
                         self.logger(
-                            f"  [Стр. {row:03d}] Подблок №{subblock_idx} (старт кода: {sample_code}) | '{current_nom_code}' <--- '{header_text}'",
+                            f"  [Стр. {row:03d}] Подблок №{subblock_idx}{info_suffix} | '{current_nom_code}' <--- '{header_text}'",
                             "info",
                         )
                     elif any(kw in header_text.lower() for kw in self.NOMINATION_KEYWORDS):
@@ -242,8 +272,8 @@ class ExcelParser:
                             self.logger(f"  [ВНИМАНИЕ! Стр. {row:03d}] Номинация не в справочнике: '{header_text}'", "warn")
         finally:
             wb.close()
-            self.logger(f"Загружено заявок из таблицы: {len(records)}", "ok")
-            return records
+        self.logger(f"Загружено заявок из таблицы: {len(records)}", "ok")
+        return records
 
     def parse(self, excel_path: str) -> RenameMap:
         detailed = self.parse_detailed(excel_path)

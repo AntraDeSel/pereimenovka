@@ -53,6 +53,7 @@ class AuditDialog(tk.Toplevel):
         self.title(f"Аудит файлов и превью — {os.path.basename(excel_path)}")
         self.geometry("1150x660")
         self.minsize(900, 500)
+        self.configure(bg="#f1f5f9")
         self.transient(parent)
         self.grab_set()
 
@@ -60,7 +61,6 @@ class AuditDialog(tk.Toplevel):
         self.run_audit()
 
     def _build_ui(self) -> None:
-        # Верхняя панель параметров
         top_bar = ttk.Frame(self, padding=(12, 10))
         top_bar.pack(fill="x")
 
@@ -95,7 +95,6 @@ class AuditDialog(tk.Toplevel):
 
         ttk.Button(top_bar, text="Закрыть", command=self.destroy).pack(side="right")
 
-        # Панель фильтров и легенда цветов
         filter_bar = ttk.Frame(self, padding=(12, 0, 12, 8))
         filter_bar.pack(fill="x")
 
@@ -116,7 +115,6 @@ class AuditDialog(tk.Toplevel):
             )
             rb.pack(side="left", padx=(0, 12))
 
-        # Цветовая легенда справа
         legend_frame = ttk.Frame(filter_bar)
         legend_frame.pack(side="right")
 
@@ -136,11 +134,9 @@ class AuditDialog(tk.Toplevel):
             )
             lbl.pack(side="left", padx=(6, 0))
 
-        # Сводка статистики
         self.summary_label = ttk.Label(self, text="", font=("Segoe UI", 9, "bold"), padding=(12, 0, 12, 6))
         self.summary_label.pack(anchor="w")
 
-        # Таблица результатов
         table_frame = ttk.Frame(self, padding=(12, 0, 12, 12))
         table_frame.pack(fill="both", expand=True)
 
@@ -149,7 +145,7 @@ class AuditDialog(tk.Toplevel):
 
         headings = {
             "zay": ("№", 60, "center"),
-            "fe": ("Код", 75, "center"),
+            "fe": ("Код", 80, "center"),
             "nom": ("Ном.", 65, "center"),
             "name": ("Название номера (Excel)", 230, "w"),
             "status": ("Статус", 155, "w"),
@@ -169,14 +165,12 @@ class AuditDialog(tk.Toplevel):
         x_scroll.pack(side="bottom", fill="x")
         self.tree.pack(side="left", fill="both", expand=True)
 
-        # Цветовые теги строк
         self.tree.tag_configure("ok", background="#ffffff", foreground="#111827")
         self.tree.tag_configure("missing_music", background="#fee2e2", foreground="#7f1d1d")
         self.tree.tag_configure("bad_file", background="#fef3c7", foreground="#78350f")
         self.tree.tag_configure("missing_preview", background="#dbeafe", foreground="#1e3a8a")
 
     def _scan_main_files(self) -> Dict[int, List[tuple[str, bool]]]:
-        """Возвращает {zay_id: [(имя_файла, валиден_ли_формат), ...]}."""
         found: Dict[int, List[tuple[str, bool]]] = {}
         if not self.files_dir or not os.path.isdir(self.files_dir):
             return found
@@ -199,7 +193,6 @@ class AuditDialog(tk.Toplevel):
         return found
 
     def _scan_preview_files(self) -> Dict[int, List[str]]:
-        """Возвращает {zay_id: [имя_превью, ...]}."""
         found: Dict[int, List[str]] = {}
         if not self.preview_dir or not os.path.isdir(self.preview_dir):
             return found
@@ -225,11 +218,12 @@ class AuditDialog(tk.Toplevel):
         try:
             parser = ExcelParser(
                 nominations_dict=self.cfg.nominations,
+                fe_mode=self.cfg.config.get("fe_mode", "auto"),
                 col_fe=self.cfg.config.get("col_fe", ""),
                 col_zay=self.cfg.config.get("col_zay", "B"),
                 col_name=self.cfg.config.get("col_name", "C"),
                 filename_template=self.cfg.config.get("filename_template", "{fe} {nom} № {zay} {name}"),
-                fe_digits=self.cfg.config.get("fe_digits", "{block}{sub:02d}{num:02d}"),
+                fe_digits=int(self.cfg.config.get("fe_digits", 5)),
             )
             records: Dict[int, ZayavkaRecord] = parser.parse_detailed(self.excel_path)
         except Exception as exc:
@@ -308,8 +302,10 @@ class AuditDialog(tk.Toplevel):
     def _apply_filter(self) -> None:
         for item in self.tree.get_children():
             self.tree.delete(item)
+
         flt = self.filter_var.get()
         query = self.search_var.get().strip().lower()
+
         for row in self.all_rows:
             if flt == "problems" and row.status_tag == "ok":
                 continue
@@ -319,6 +315,7 @@ class AuditDialog(tk.Toplevel):
                 haystack = f"{row.zay_padded} {row.fe_code} {row.nom_code} {row.name} {row.details}".lower()
                 if query not in haystack:
                     continue
+
             music_txt = ", ".join(row.music_files) if row.music_files else "—"
             prev_txt = (
                 (", ".join(row.preview_files) if row.preview_files else "—")

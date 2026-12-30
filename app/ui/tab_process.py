@@ -99,7 +99,7 @@ class ProcessTab(ttk.Frame):
 
         ttk.Separator(opts_frame, orient="horizontal").grid(row=1, column=0, columnspan=2, sticky="ew", pady=8)
 
-        mode_row = ttk.Frame(opts_frame)
+        mode_row = ttk.Frame(opts_frame, style="Card.TFrame")
         mode_row.grid(row=2, column=0, columnspan=2, sticky="ew")
 
         chk_dry = ttk.Checkbutton(
@@ -119,8 +119,8 @@ class ProcessTab(ttk.Frame):
             mode_row,
             text="БЕЗОПАСНЫЙ ТЕСТ",
             font=("Segoe UI", 8, "bold"),
-            padx=8,
-            pady=2,
+            padx=10,
+            pady=3,
         )
         self.mode_badge.pack(side="right")
 
@@ -134,7 +134,7 @@ class ProcessTab(ttk.Frame):
             bg="#2563eb",
             hover_bg="#1d4ed8",
             font=("Segoe UI", 10, "bold"),
-            pady=8,
+            pady=9,
         )
         self.run_btn.pack(side="left", fill="x", expand=True)
         attach_tooltip(
@@ -147,11 +147,11 @@ class ProcessTab(ttk.Frame):
             btn_frame,
             text="🔍 Аудит файлов",
             command=self._open_audit_dialog,
-            bg="#7c3aed",
-            hover_bg="#6d28d9",
+            bg="#4f46e5",
+            hover_bg="#4338ca",
             font=("Segoe UI", 10, "bold"),
-            padx=14,
-            pady=8,
+            padx=16,
+            pady=9,
         )
         audit_btn.pack(side="left", padx=(10, 0))
         attach_tooltip(
@@ -166,17 +166,27 @@ class ProcessTab(ttk.Frame):
             command=self.clear_log,
             bg="#64748b",
             hover_bg="#475569",
-            font=("Segoe UI", 9),
-            padx=12,
-            pady=8,
+            font=("Segoe UI", 9, "bold"),
+            padx=14,
+            pady=9,
         )
         clear_btn.pack(side="right", padx=(10, 0))
         attach_tooltip(clear_btn, "Очистить окно логов ниже перед новым запуском.")
 
-        log_frame = ttk.LabelFrame(self, text=" Журнал выполнения ", padding=5)
+        log_frame = ttk.LabelFrame(self, text=" Журнал выполнения ", padding=6)
         log_frame.pack(fill="both", expand=True)
 
-        self.log_text = tk.Text(log_frame, wrap="word", font=("Consolas", 9), state="disabled", bg="#1e1e1e", fg="#d4d4d4")
+        self.log_text = tk.Text(
+            log_frame,
+            wrap="word",
+            font=("Consolas", 9),
+            state="disabled",
+            bg="#0f172a",
+            fg="#e2e8f0",
+            relief="flat",
+            padx=8,
+            pady=6,
+        )
         ClipboardHelper.bind_text(self.log_text)
         scrollbar = ttk.Scrollbar(log_frame, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=scrollbar.set)
@@ -184,11 +194,11 @@ class ProcessTab(ttk.Frame):
         scrollbar.pack(side="right", fill="y")
         self.log_text.pack(side="left", fill="both", expand=True)
 
-        self.log_text.tag_config("info", foreground="#d4d4d4")
-        self.log_text.tag_config("header", foreground="#569cd6", font=("Consolas", 9, "bold"))
-        self.log_text.tag_config("ok", foreground="#4ec9b0")
-        self.log_text.tag_config("warn", foreground="#ce9178")
-        self.log_text.tag_config("error", foreground="#f44747")
+        self.log_text.tag_config("info", foreground="#e2e8f0")
+        self.log_text.tag_config("header", foreground="#60a5fa", font=("Consolas", 9, "bold"))
+        self.log_text.tag_config("ok", foreground="#34d399")
+        self.log_text.tag_config("warn", foreground="#fbbf24")
+        self.log_text.tag_config("error", foreground="#f87171")
 
     def _update_run_button_appearance(self) -> None:
         if self.dry_run.get():
@@ -228,7 +238,7 @@ class ProcessTab(ttk.Frame):
         entry.drop_target_register(DND_FILES)
         entry.dnd_bind("<<Drop>>", lambda e, v=var, f=is_file: self._on_drop(e, v, f))
 
-        btn_box = ttk.Frame(parent)
+        btn_box = ttk.Frame(parent, style="Card.TFrame")
         btn_box.grid(row=row, column=2, pady=4, sticky="ew")
 
         cmd = (lambda: self._browse_file(var)) if is_file else (lambda: self._browse_folder(var))
@@ -240,7 +250,7 @@ class ProcessTab(ttk.Frame):
             hover_bg="#334155",
             font=("Segoe UI", 9),
             padx=10,
-            pady=3,
+            pady=4,
         )
         browse_btn.pack(side="left", fill="x", expand=True)
         attach_tooltip(browse_btn, "Выбрать " + ("файл Excel через проводник." if is_file else "папку через проводник."))
@@ -254,14 +264,15 @@ class ProcessTab(ttk.Frame):
                 hover_bg="#0369a1",
                 font=("Segoe UI", 9, "bold"),
                 padx=10,
-                pady=3,
+                pady=4,
             )
             preview_btn.pack(side="left", padx=(5, 0))
             attach_tooltip(
                 preview_btn,
                 "Открыть предпросмотр выбранной Excel-таблицы,\n"
-                "чтобы проверить буквы столбцов (№ заявки, название, 5-значный код).",
+                "чтобы проверить буквы столбцов (№ заявки, название, код).",
             )
+
         return entry
 
     def _open_excel_preview(self) -> None:
@@ -269,26 +280,32 @@ class ProcessTab(ttk.Frame):
         if not path or not os.path.isfile(path):
             messagebox.showwarning("Файл не выбран", "Сначала выберите или перетащите файл таблицы Excel (.xlsx)!")
             return
+
         highlighted = {}
-        col_fe = self.cfg.config.get("col_fe", "").strip().upper()
-        if col_fe:
-            highlighted[col_fe] = "5-значный код"
+        if self.cfg.config.get("fe_mode") == "excel":
+            col_fe = self.cfg.config.get("col_fe", "").strip().upper()
+            if col_fe:
+                highlighted[col_fe] = "Код"
         highlighted[self.cfg.config.get("col_zay", "B").upper()] = "Заявка"
         highlighted[self.cfg.config.get("col_name", "C").upper()] = "Название"
+
         ExcelPreviewDialog(self, path, highlighted_cols=highlighted)
 
     def _open_audit_dialog(self) -> None:
         self._auto_fill_error_dir()
         self.sync_to_config()
         self.cfg.save_config()
+
         excel = self.excel_path.get().strip()
         if not excel or not os.path.isfile(excel):
             messagebox.showwarning("Файл не выбран", "Сначала выберите таблицу Excel (.xlsx)!")
             return
+
         f_dir = self.files_dir.get().strip()
         if not f_dir or not os.path.isdir(f_dir):
             messagebox.showwarning("Папка не выбрана", "Укажите корректную папку с основными файлами (files)!")
             return
+
         AuditDialog(
             parent=self,
             cfg=self.cfg,
@@ -354,12 +371,14 @@ class ProcessTab(ttk.Frame):
         self._auto_fill_error_dir()
         self.sync_to_config()
         self.cfg.save_config()
+
         if not self.do_files.get() and not self.do_previews.get():
             messagebox.showwarning("Внимание", "Выберите хотя бы одно действие (основные файлы или превью)!")
             return
         if not self.cfg.nominations:
             messagebox.showerror("Ошибка", "Справочник номинаций пуст! Заполните его на вкладке '2. Справочники и настройки'.")
             return
+
         excel = self.excel_path.get().strip()
         if not excel or not os.path.isfile(excel):
             messagebox.showerror("Ошибка", "Укажите корректный файл таблицы Excel (.xlsx)!")
@@ -370,12 +389,14 @@ class ProcessTab(ttk.Frame):
         if self.do_previews.get() and not os.path.isdir(self.preview_dir.get().strip()):
             messagebox.showerror("Ошибка", "Укажите корректную папку с превью!")
             return
+
         if not self.dry_run.get():
             if not messagebox.askyesno(
                 "Подтверждение",
                 "Тестовый режим ВЫКЛЮЧЕН.\nФайлы на диске будут реально переименованы.\n\nПродолжить?",
             ):
                 return
+
         self.run_btn.configure(state="disabled")
         self.clear_log()
         threading.Thread(target=self._run_pipeline, daemon=True).start()
@@ -388,11 +409,12 @@ class ProcessTab(ttk.Frame):
 
             parser = ExcelParser(
                 nominations_dict=self.cfg.nominations,
+                fe_mode=self.cfg.config.get("fe_mode", "auto"),
                 col_fe=self.cfg.config.get("col_fe", ""),
                 col_zay=self.cfg.config.get("col_zay", "B"),
                 col_name=self.cfg.config.get("col_name", "C"),
                 filename_template=self.cfg.config.get("filename_template", "{fe} {nom} № {zay} {name}"),
-                fe_template=self.cfg.config.get("fe_template", "{block}{sub:02d}{num:02d}"),
+                fe_digits=int(self.cfg.config.get("fe_digits", 5)),
                 logger=self.log,
             )
             rename_map = parser.parse(self.excel_path.get().strip())
@@ -434,7 +456,6 @@ class ProcessTab(ttk.Frame):
                     "warn" if p_stats["skipped_or_err"] else "info",
                 )
             self.log("=" * 55, "header")
-
         except Exception as e:
             err_text = str(e)
             self.log(f"\n[КРИТИЧЕСКАЯ ОШИБКА]: {err_text}", "error")

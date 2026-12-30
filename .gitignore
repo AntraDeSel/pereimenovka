@@ -4,3 +4,8 @@ build/
 dist/
 release/
 app_config.json
+files/
+Preview/
+error_files/
+*.xlsx
+*.xlsm
